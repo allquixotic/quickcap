@@ -48,8 +48,8 @@ responding and drawing its content.
 The capture thread compares the composited DIB with the last frame before
 converting to limited-range BT.601 NV12. A single queued update and one pending
 frame bound the pipeline. If encoding falls behind, the next poll uses the
-current elapsed time. Repeated images extend the pending sample for up to a
-second. The encoder uses quality-based variable bitrate, H.264 High and
+current elapsed time. Unchanged images reuse the last NV12 buffer at the
+configured frame rate. The encoder uses quality-based variable bitrate, H.264 High and
 software transforms. Time and duration come from differences between absolute
 frame timestamps. Still periods and skipped polls preserve elapsed time.
 
@@ -64,8 +64,8 @@ a future timestamp, one older than the buffer, or a timestamp error, the
 worker estimates the start from packet arrival and duration. Adjacent packets
 stay contiguous through small variations in polling time. Larger gaps re-anchor
 the stream. Workers resample each channel to 48 kHz. The mixer allows 100 ms
-for packet arrival, clips late packets and
-saturates to signed 16-bit PCM. Bounded queues limit memory. Positions count
+for packet arrival, clips late packets and saturates to signed 16-bit PCM.
+Bounded queues limit memory. Positions count
 sample frames regardless of channel count. Each AAC submission contains 1024
 frames per channel, with up to 1023 frames of padding on the last submission.
 Missing devices contribute silence. The sink writer finalizes before rename.

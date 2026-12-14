@@ -200,7 +200,7 @@ unsafe fn video_attrs(mt: &IMFMediaType, w: u32, h: u32, fps: u32) -> windows::c
 use std::os::windows::ffi::OsStrExt;
 
 #[cfg(test)]
-pub fn check_streams(path: &Path, channels: u32) -> Result<()> {
+pub fn check_streams(path: &Path, channels: u32, frames: u64) -> Result<()> {
     let _com = Com::new()?;
     let _mf = Foundation::new()?;
     let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -209,22 +209,24 @@ pub fn check_streams(path: &Path, channels: u32) -> Result<()> {
         let reader = MFCreateSourceReaderFromURL(PCWSTR(name.as_ptr()), None)?;
         let video = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)?;
         assert_eq!(video.GetGUID(&MF_MT_SUBTYPE)?, MFVideoFormat_H264);
-        let mut sample = None;
-        let mut flags = 0;
-        reader.ReadSample(
-            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-            0,
-            None,
-            Some(&mut flags),
-            None,
-            Some(&mut sample),
-        )?;
-        assert_eq!(
-            sample
-                .context("Missing first video sample")?
-                .GetSampleTime()?,
-            0
-        );
+        for index in 0..frames {
+            let mut sample = None;
+            let mut flags = 0;
+            reader.ReadSample(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut flags),
+                None,
+                Some(&mut sample),
+            )?;
+            let time = sample.context("Missing video sample")?.GetSampleTime()?;
+            let expected = crate::timeline::frame_time(index, Recording::default().fps);
+            assert!(
+                time.abs_diff(expected) <= 1,
+                "Frame {index}: expected {expected}, got {time}"
+            );
+        }
         let stream = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0);
         if channels > 0 {
             let stream = stream?;

@@ -10,7 +10,8 @@ this release include the following.
   resampling, mixing and interleaving.
 - Native tests reopen finalized video-only, mono and stereo files with the
   Windows Media Foundation source reader. They check the codecs, channel
-  count, 48 kHz sampling frequency and first video timestamp.
+  count, 48 kHz sampling frequency and every expected video timestamp,
+  including repeated frames in a static 1080p clip.
 - The interactive checks used a test window with changing text and a moving
   progress bar. They exercised selection, countdown cancellation, instant
   start, window movement and resize, automatic saving on close, desktop
@@ -22,11 +23,11 @@ this release include the following.
   440 Hz in the left channel and 880 Hz in the right after loopback capture,
   mixing with a selected input and decoding.
 - In a 60-second 1920×1080 test with changing text, a moving bar, still periods
-  and a stereo input, the default settings produced 7,792,493 bytes. The
-  process used 20.6 CPU seconds in 60 seconds on a 14-vCPU VM. The two stream
+  and a stereo input, the default settings produced 8,825,809 bytes. The
+  process used 27.5 CPU seconds in 60 seconds on a 14-vCPU VM. The two stream
   durations differed by less than 1 ms. File size and CPU use vary with content.
 - This VM reported invalid default input timestamps. The arrival-time fallback
-  handled 6,015 packets with no queue drops. WASAPI reported one discontinuity.
+  handled 6,012 packets with no queue drops. WASAPI reported one discontinuity.
   Regression tests cover a minute of invalid timestamps and genuine gaps.
 
 Device-specific routing, extended clock drift, protected surfaces and all

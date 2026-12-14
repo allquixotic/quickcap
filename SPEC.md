@@ -41,6 +41,7 @@ V15: Window follows selected handle, never substitutes screen pixels, fits resiz
 V16: Persist validated recording settings. Skip redundant conversions and retain real elapsed time. First video timestamp zero.
 V17: Detect active source channels before opening MP4. Preserve stereo, center mono when mixing. Clock counts sample frames.
 V18: Reject out-of-buffer or invalid device timestamps. Keep audio contiguous across polling jitter and re-anchor after gaps.
+V19: Keep one video sample per successful poll, including unchanged frames. Reuse converted pixels.
 
 ## §T TASKS
 id|status|task|cites
@@ -55,6 +56,7 @@ T7|x|Concise persistent diagnostic log; native append/filter/concurrency/failure
 T8|x|Publish public repository; configure Windows CI, Azure OIDC and initial signed release|V4,V7,V8,V14,I.release
 T9|x|Configurable software recording, input selection, window capture and recording controls|V1,V2,V3,V4,V5,V6,V7,V9,V10,V11,V12,V15,V16,V17,I.config,I.ui,I.hotkeys,I.test
 T10|x|Recover from incorrect device timestamps|V5,V10,V17,V18
+T11|x|Preserve video frame cadence over still periods|V6,V16,V19
 
 ## §B BUGS
 id|date|cause|fix
@@ -68,3 +70,4 @@ B6|2026-10-20|Hover test teleported cursor and could match Explorer's quickcap w
 B7|2026-12-14|Requesting MOOV before MDAT on URL sink caused access denied during Finalize|V4, use default layout and reopen native silent and AAC files
 B8|2026-12-14|H.264 frame reordering delayed first displayed sample by initial still duration|V16, disable B frames and verify first presentation time
 B9|2026-12-14|Out-of-range microphone timestamps filled the future packet queue and starved the mixer|V18, validate against buffer and recover from arrival time
+B10|2026-12-14|Variable sample durations led to dropped frames during playback|V19, keep steady cadence and verify sample times

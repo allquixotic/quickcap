@@ -23,6 +23,31 @@ pub struct Outcome {
     pub dropped: u64,
 }
 
+/// Keep a steady sample cadence even when the image is unchanged. Some
+/// players discard brief changes after a long variable-duration sample.
+#[derive(Default)]
+struct VideoTrack {
+    pending: Option<(i64, Vec<u8>)>,
+}
+
+impl VideoTrack {
+    fn poll(&mut self, writer: &Writer, time: i64, change: Option<Vec<u8>>) -> Result<()> {
+        if let Some((previous, pixels)) = &mut self.pending {
+            writer.video(pixels, *previous, time - *previous)?;
+            *previous = time;
+        }
+        if let Some(pixels) = change {
+            self.pending = Some((time, pixels));
+        }
+        Ok(())
+    }
+
+    fn finish(self, writer: &Writer, end: i64) -> Result<()> {
+        let (time, pixels) = self.pending.context("No video frames captured")?;
+        writer.video(&pixels, time, (end - time).max(1))
+    }
+}
+
 pub fn record(
     target: Target,
     options: Recording,
@@ -70,11 +95,11 @@ pub fn record(
     });
     let mut audio_pos = 0;
     let mut dropped = 0;
-    let mut pending: Option<(u64, Vec<u8>)> = None;
+    let mut video = VideoTrack::default();
     let mut started = Some(started);
     let mut last_poll = 0;
     let result = (|| -> Result<()> {
-        while pending.is_none() || !stop.load(Ordering::Acquire) {
+        while video.pending.is_none() || !stop.load(Ordering::Acquire) {
             match rx.recv_timeout(Duration::from_millis(25)) {
                 Ok((index, change)) => {
                     dropped += index.saturating_sub(last_poll + 1);
@@ -86,18 +111,7 @@ pub fn record(
                         );
                         started();
                     }
-                    // Hold identical frames for up to a second. Use timestamp
-                    // differences so fractional frame durations never accumulate.
-                    if let Some((previous, bytes)) = &mut pending
-                        && (change.is_some() || index - *previous >= u64::from(fps))
-                    {
-                        let time = frame_time(*previous, fps);
-                        writer.video(bytes, time, frame_time(index, fps) - time)?;
-                        *previous = index;
-                    }
-                    if let Some(bytes) = change {
-                        pending = Some((index, bytes));
-                    }
+                    video.poll(&writer, frame_time(index, fps), change)?;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -125,17 +139,14 @@ pub fn record(
     result?;
     let mut warnings = Vec::new();
     if let Err(error) = capture_result {
-        if pending.is_none() {
+        if video.pending.is_none() {
             return Err(error);
         }
         let warning = format!("Capture ended early: {error:#}");
         log::warn!("{warning}");
         warnings.push(warning);
     }
-    let (index, bytes) = pending.context("No video frames captured")?;
-    let time = frame_time(index, fps);
-    let end = (duration.as_nanos() / 100) as i64;
-    writer.video(&bytes, time, (end - time).max(1))?;
+    video.finish(&writer, (duration.as_nanos() / 100) as i64)?;
     if let Some(audio) = &mut audio {
         audio.stop();
         write_audio(
@@ -305,7 +316,7 @@ mod tests {
             .find(|p| p.extension().is_some_and(|e| e == "mp4"))
             .unwrap();
         assert!(!mp4.to_string_lossy().contains("partial"));
-        crate::windows::media::check_streams(mp4, 1).unwrap();
+        crate::windows::media::check_streams(mp4, 1, 45).unwrap();
         let bytes = std::fs::read(mp4).unwrap();
         for tag in [b"ftyp", b"moov", b"avc1", b"mp4a"] {
             assert!(bytes.windows(4).any(|s| s == tag));
@@ -319,12 +330,12 @@ mod tests {
             .map(|e| e.path())
             .find(|p| p.extension().is_some_and(|s| s == "mp4"))
             .unwrap();
-        crate::windows::media::check_streams(&file, 2).unwrap();
+        crate::windows::media::check_streams(&file, 2, 45).unwrap();
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
-    fn v4_silent_mp4_finalizes_and_reopens() {
+    fn v4_v19_silent_mp4_retains_every_static_frame() {
         use super::*;
         let _com = Com::new().unwrap();
         let options = Recording {
@@ -335,12 +346,19 @@ mod tests {
         let (partial, reservation) = paths::reserve(&folder, "partial.mp4").unwrap();
         drop(reservation);
         let writer = Writer::new(&partial, 1920, 1080, &options, 0).unwrap();
-        let pixels = vec![128; 1920 * 1080 * 3 / 2];
-        writer.video(&pixels, 0, 10_000_000).unwrap();
-        writer.video(&pixels, 10_000_000, 5_000_000).unwrap();
+        let mut video = VideoTrack::default();
+        video
+            .poll(&writer, 0, Some(vec![128; 1920 * 1080 * 3 / 2]))
+            .unwrap();
+        for i in 1..15 {
+            video
+                .poll(&writer, frame_time(i, options.fps), None)
+                .unwrap();
+        }
+        video.finish(&writer, 10_000_000).unwrap();
         let mp4 = publish(writer, &partial).unwrap();
         assert!(!partial.exists());
-        crate::windows::media::check_streams(&mp4, 0).unwrap();
+        crate::windows::media::check_streams(&mp4, 0, 15).unwrap();
         std::fs::remove_file(mp4).unwrap();
     }
 }
