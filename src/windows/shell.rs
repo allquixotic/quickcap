@@ -384,7 +384,11 @@ unsafe extern "system" fn window_proc(
                         // Dismissal checks actual pointer geometry in both cases.
                         NIN_POPUPOPEN | WM_MOUSEMOVE => (state.notify)(Event::Hover(true)),
                         NIN_POPUPCLOSE => (state.notify)(Event::Hover(false)),
-                        NIN_SELECT | NIN_KEYSELECT => (state.notify)(Event::Menu(SHOW)),
+                        // A mouse release can arrive without a matching NIN_SELECT.
+                        // Showing (never toggling) is safe when Explorer sends both.
+                        WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => {
+                            (state.notify)(Event::Menu(SHOW))
+                        }
                         WM_CONTEXTMENU => {
                             (state.notify)(Event::MenuOpening);
                             if let Ok(menu) = CreatePopupMenu() {

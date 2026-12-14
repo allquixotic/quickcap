@@ -122,6 +122,10 @@ mod verify {
         // SAFETY: Windows validates the borrowed handle.
         unsafe { IsWindowVisible(hwnd).as_bool() }
     }
+    fn topmost(hwnd: HWND) -> bool {
+        // SAFETY: Read the extended style of the child process's controls.
+        unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+    }
     fn cursor(x: i32, y: i32) -> Result<()> {
         // SAFETY: Read-only desktop metrics and one initialized absolute mouse
         // event. SendInput exercises the same hover route as physical movement.
@@ -190,7 +194,10 @@ mod verify {
         )
         .context("Context menu did not open")?;
         wait(
-            || find(w!("quickcap")).is_none() && find(w!("About quickcap")).is_none(),
+            || {
+                find(w!("quickcap")).is_none_or(|h| !topmost(h))
+                    && find(w!("About quickcap")).is_none()
+            },
             5,
         )
         .context("Right-click menu should not be covered by Slint windows")?;
@@ -332,12 +339,30 @@ mod verify {
         wait(|| !visible(controls), 5).context("Hover did not dismiss after leaving controls")?;
         println!("PASS native hover preserves focus, remains interactive, and dismisses");
 
-        notify(tray, NIN_SELECT)?;
+        // Simulate a mouse-only notification while the hover timer is armed.
+        notify(tray, WM_MOUSEMOVE)?;
         wait(|| find(w!("quickcap")).is_some(), 5)?;
         let controls = find(w!("quickcap")).unwrap();
+        wait(|| topmost(controls), 5)?;
+        notify(tray, WM_LBUTTONUP)?;
         notify(tray, NIN_POPUPCLOSE)?;
         thread::sleep(Duration::from_millis(900));
-        ensure!(visible(controls), "Left-click help did not remain open");
+        ensure!(
+            visible(controls) && !topmost(controls),
+            "Left click must promote the preview to a normal window"
+        );
+        // SAFETY: Minimize the test application's own controls.
+        unsafe {
+            let _ = ShowWindow(controls, SW_MINIMIZE);
+        }
+        notify(tray, WM_LBUTTONUP)?;
+        notify(tray, NIN_SELECT)?;
+        wait(
+            // SAFETY: Read the child window's minimized state.
+            || visible(controls) && !unsafe { IsIconic(controls) }.as_bool(),
+            5,
+        )
+        .context("Tray activation should restore minimized controls")?;
         let mut client = RECT::default();
         let mut origin = POINT::default();
         // SAFETY: Read-only geometry for our known 596×548 Slint layout.
@@ -356,6 +381,11 @@ mod verify {
         let config = crate::paths::config_file()?;
         wait(|| explorer_selected(&config).unwrap_or(false), 15)
             .context("Explorer did not select config.json")?;
+        thread::sleep(Duration::from_millis(900));
+        ensure!(
+            visible(controls) && !topmost(controls),
+            "Controls disappeared or stayed on top after opening Explorer"
+        );
         println!("PASS left click and config button select config.json in Explorer");
 
         menu(tray, 2, output)?;

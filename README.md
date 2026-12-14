@@ -61,7 +61,8 @@ Hover over the tray icon to see the current hotkeys in a Slint popup without
 taking keyboard focus. Move into the popup to use its buttons; it closes after
 the pointer leaves both the icon and popup. Clicking the popup keeps it open.
 Hover previews are suppressed during selection, countdown and saving.
-Left-click the icon to keep the same controls open. **Show config.json**
+Left-click the icon to open or restore a normal window. It stays open when
+you switch apps and closes back to the tray with **X**. **Show config.json**
 opens its folder with the file selected. Edit the file, then click **Reload
 settings** to apply the changes.
 

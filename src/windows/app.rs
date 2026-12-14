@@ -386,8 +386,13 @@ pub fn run() -> Result<()> {
 
 impl App {
     fn pin_controls(&mut self) {
-        self.hover_preview = false;
-        self.hover_timer.stop();
+        if self.hover_preview {
+            self.hover_preview = false;
+            self.hover_timer.stop();
+            self.ui.window().with_winit_window(|window| {
+                window.set_window_level(WindowLevel::Normal);
+            });
+        }
     }
     fn controls_size(&self) -> (u32, u32) {
         self.ui
@@ -431,9 +436,11 @@ impl App {
             }
         }
         self.ui.window().with_winit_window(|window| {
-            window.set_window_level(WindowLevel::AlwaysOnTop);
             window.set_content_protected(self.phase == Phase::Recording);
-            if !preview {
+            if preview {
+                window.set_window_level(WindowLevel::AlwaysOnTop);
+            } else {
+                window.set_minimized(false);
                 window.focus_window();
             }
         });
@@ -644,8 +651,10 @@ impl App {
                 }
             }
             Message::Shell(Event::MenuOpening) => {
-                self.pin_controls();
-                self.ui.hide()?;
+                if self.hover_preview {
+                    self.pin_controls();
+                    self.ui.hide()?;
+                }
                 if let Some(about) = &self.about {
                     about.hide()?;
                 }

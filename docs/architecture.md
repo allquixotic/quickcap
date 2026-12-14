@@ -31,8 +31,9 @@ video skips are summarized per recording. The panic hook writes before the
 release build aborts. No extra logging thread or runtime is required.
 
 The tray uses version-4 notifications for mouse and keyboard activation. Hover
-opens the existing Slint controls without activation; clicking or choosing Help
-keeps them open. A timer checks the icon and full window bounds only while a
+shows the Slint controls above other windows without activation. A left click,
+keyboard activation or Help restores a normal window and cancels preview
+dismissal. A timer checks the icon and full window bounds only while a
 hover preview is visible, allowing the pointer to move into it before dismissal.
 About is created on first use. Both windows use the same explicit light palette.
 

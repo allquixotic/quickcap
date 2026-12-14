@@ -43,6 +43,8 @@ V17: Detect active source channels before opening MP4. Preserve stereo, center m
 V18: Reject out-of-buffer or invalid device timestamps. Keep audio contiguous across polling jitter and re-anchor after gaps.
 V19: Keep one video sample per successful poll, including unchanged frames. Reuse converted pixels.
 V20: ZIP contains only the signed quickcap.exe at its root. Extract and verify SHA-256 before publication.
+V21: Tray left release or keyboard activation opens or restores normal controls. Focus loss and preview timeout cannot hide them.
+V22: Keep performance and EXE size changes only after like-for-like measurement. Preserve NV12 bytes and timing.
 
 ## §T TASKS
 id|status|task|cites
@@ -59,6 +61,8 @@ T9|x|Configurable software recording, input selection, window capture and record
 T10|x|Recover from incorrect device timestamps|V5,V10,V17,V18
 T11|x|Preserve video frame cadence over still periods|V6,V16,V19
 T12|x|Package and verify the signed executable as a ZIP alongside the standalone download|V14,V20,I.release
+T13|x|Promote hover preview to normal controls on click, restore minimized window|V11,V21,I.tray
+T14|.|Measure and reduce recording CPU cost and Windows release size|V1,V6,V8,V16,V19,V22,I.test
 
 ## §B BUGS
 id|date|cause|fix
@@ -73,3 +77,4 @@ B7|2026-12-14|Requesting MOOV before MDAT on URL sink caused access denied durin
 B8|2026-12-14|H.264 frame reordering delayed first displayed sample by initial still duration|V16, disable B frames and verify first presentation time
 B9|2026-12-14|Out-of-range microphone timestamps filled the future packet queue and starved the mixer|V18, validate against buffer and recover from arrival time
 B10|2026-12-14|Variable sample durations led to dropped frames during playback|V19, keep steady cadence and verify sample times
+B11|2026-12-14|Tray ignored mouse release without shell selection, kept activated controls topmost|V21, handle release and test focus loss and restore
