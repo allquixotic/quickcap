@@ -1,5 +1,40 @@
 # Verification
 
+## Tray activation and recording performance
+
+On Windows 11 build 26100.10251, a mouse release without a subsequent
+selection notification reproduced the preview dismissal in v0.2.0.
+The updated controls remained visible at normal window level after another
+window took focus. Clicking again restored minimized controls. A release
+followed by a selection notification left the controls open.
+The native tray test also passed hover dismissal, switching to Explorer,
+Help, About and Exit.
+
+Compared unsigned x64 release builds using stable Rust 1.100.1 and the same
+cross-linker. Full link-time optimization and the capture changes reduced
+the executable from 10,294,784 to 9,558,016 bytes (7.2%). Optimizing the
+application itself for size saved a further 293 KB but slowed full-frame
+conversion, so it retains optimization level 3.
+
+The recording test used a 1920×1080 window with changing text, a progress
+bar and pauses. Both builds used the default 15 fps, Balanced quality and
+one audio channel on the same 14-vCPU VM. Over three 20-second intervals
+per build, median process CPU time fell from 8.23 to 5.30 seconds. Neither
+build skipped a video poll. These measurements cover a window matching the
+output size. Scaling, machine load and the target application affect results.
+
+The pixel tests compare cached and fresh NV12 output with the original
+32-bit equations for black, white, random, repeated and sparsely edited
+frames. A separate 1080p conversion test showed lower total CPU use with
+the new single-threaded conversion. When every pixel changed, average
+elapsed conversion time rose from about 2.0 to 2.8 ms on this VM.
+
+All 26 Windows tests passed. A live recording kept its 900×500 canvas as
+the target shrank, grew past the canvas size and returned to its original
+dimensions. Edge played all 57 frames of that clip and all 303 frames of
+a separate 1080p clip with GPU acceleration disabled. A 700×338 region
+recording also decoded fully with FFmpeg.
+
 ## 0.2.0
 
 Tested on Windows 11 build 26100.10251 with the x64 MSVC target. Checks for

@@ -62,7 +62,7 @@ T10|x|Recover from incorrect device timestamps|V5,V10,V17,V18
 T11|x|Preserve video frame cadence over still periods|V6,V16,V19
 T12|x|Package and verify the signed executable as a ZIP alongside the standalone download|V14,V20,I.release
 T13|x|Promote hover preview to normal controls on click, restore minimized window|V11,V21,I.tray
-T14|.|Measure and reduce recording CPU cost and Windows release size|V1,V6,V8,V16,V19,V22,I.test
+T14|x|Measure and reduce recording CPU cost and Windows release size|V1,V6,V8,V16,V19,V22,I.test
 
 ## §B BUGS
 id|date|cause|fix

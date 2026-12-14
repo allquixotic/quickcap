@@ -11,11 +11,10 @@ framework, or network code.
 | Temporary Explorer worker | STA COM path parsing and config-file selection in Explorer |
 | Temporary selector | Frozen desktop overlay; physical coordinates and mouse selection |
 | Recording | Media Foundation sink writer, interleaving samples, MP4 finalization |
-| Capture | GDI downscale, cursor composition, parallel RGB→NV12 conversion |
+| Capture | GDI downscale, cursor composition, incremental BGRA to NV12 conversion |
 | Audio workers | One per enabled source, plus a temporary worker to list active inputs |
-| Rayon pool | Parallel pixel rows; lazily initialized |
 
-Idle startup does not initialize Media Foundation, WASAPI, the Rayon pool, or
+Idle startup does not initialize Media Foundation, WASAPI or
 capture buffers. Slint selects `winit` / `software` explicitly, and no other
 renderer is compiled. The native hidden window remains independent of the UI,
 which can stay closed while hotkeys operate. Thread messages use bounded channels
@@ -40,14 +39,17 @@ About is created on first use. Both windows use the same explicit light palette.
 Capture uses a reusable top-down GDI DIB. Unscaled desktop and region frames
 use BitBlt. StretchBlt with HALFTONE handles downscaling. The picker resolves
 a clicked point after destroying the overlay. Window mode checks the handle,
-owning process and thread at each poll. PrintWindow renders to a separate DIB
-at the current window size. The result fits inside a fixed canvas with black
+owning process and thread at each poll. PrintWindow renders directly into
+the canvas when the dimensions match. Otherwise it uses a separate DIB at
+the current window size. The result fits inside a fixed canvas with black
 padding as needed. Capture stops if the window disappears, is minimized or
 becomes unavailable. PrintWindow is synchronous and depends on the target app
 responding and drawing its content.
 
-The capture thread compares the composited DIB with the last frame before
-converting to limited-range BT.601 NV12. A single queued update and one pending
+The capture thread compares pairs of rows in the composited DIB with the
+previous image. Each pair shares one row of chroma samples. Only changed
+pairs need conversion to limited-range BT.601 NV12. The encoder receives an
+independent snapshot on change. A single queued update and one pending
 frame bound the pipeline. If encoding falls behind, the next poll uses the
 current elapsed time. Unchanged images reuse the last NV12 buffer at the
 configured frame rate. The encoder uses quality-based variable bitrate, H.264 High and

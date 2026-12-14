@@ -102,13 +102,13 @@ impl Target {
     }
 }
 
-/// Reuse the same destination DIB for an entire recording. Window sources have
-/// a separate, native-size surface so occluding windows never enter the frame.
+/// Reuse the same destination DIB for an entire recording. A resized window
+/// uses a separate native-size surface until it fits the canvas again.
 pub struct VideoGrabber {
     target: Target,
     canvas: Grabber,
     source: Option<Grabber>,
-    previous: Vec<u8>,
+    converter: crate::pixels::Nv12Cache,
 }
 
 impl VideoGrabber {
@@ -118,7 +118,7 @@ impl VideoGrabber {
             target,
             canvas,
             source: None,
-            previous: Vec::new(),
+            converter: crate::pixels::Nv12Cache::new(size.0, size.1)?,
         })
     }
 
@@ -132,25 +132,18 @@ impl VideoGrabber {
             Target::Window(window) => {
                 let (w, h) = rect.fit(size)?;
                 view = ((size.0 - w) / 2, (size.1 - h) / 2, w, h);
-                if self
-                    .source
-                    .as_ref()
-                    .is_none_or(|s| s.size != (rect.width, rect.height))
-                {
+                let native = (rect.width, rect.height);
+                if native == size {
+                    self.source = None;
+                } else if self.source.as_ref().is_none_or(|s| s.size != native) {
                     self.source = Some(Grabber::new(rect, true)?);
                 }
-                let source = self.source.as_ref().unwrap();
-                // SAFETY: Both DIBs belong to this capture thread. Print only the
-                // selected window. Never substitute a desktop crop on failure.
+                // SAFETY: All DIBs belong to this thread. Print only the chosen
+                // window, directly into the canvas when no scaling is needed.
                 unsafe {
-                    PrintWindow(
-                        window.hwnd(),
-                        source.dc,
-                        PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT),
-                    )
-                    .ok()
-                    .context("This window could not be captured")?;
-                    if (w, h) != size {
+                    let surface = self.source.as_ref().unwrap_or(&self.canvas);
+                    if self.source.is_none() || (w, h) != size {
+                        // Clear prior cursor pixels or letterbox padding.
                         PatBlt(
                             self.canvas.dc,
                             0,
@@ -161,21 +154,30 @@ impl VideoGrabber {
                         )
                         .ok()?;
                     }
-                    StretchBlt(
-                        self.canvas.dc,
-                        view.0 as i32,
-                        view.1 as i32,
-                        w as i32,
-                        h as i32,
-                        Some(source.dc),
-                        0,
-                        0,
-                        rect.width as i32,
-                        rect.height as i32,
-                        SRCCOPY,
+                    PrintWindow(
+                        window.hwnd(),
+                        surface.dc,
+                        PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT),
                     )
                     .ok()
-                    .context("Scale captured window")?;
+                    .context("This window could not be captured")?;
+                    if self.source.is_some() {
+                        StretchBlt(
+                            self.canvas.dc,
+                            view.0 as i32,
+                            view.1 as i32,
+                            w as i32,
+                            h as i32,
+                            Some(surface.dc),
+                            0,
+                            0,
+                            rect.width as i32,
+                            rect.height as i32,
+                            SRCCOPY,
+                        )
+                        .ok()
+                        .context("Scale captured window")?;
+                    }
                     if cursor {
                         let mut point = POINT::default();
                         draw_cursor = GetCursorPos(&mut point).is_ok()
@@ -188,13 +190,7 @@ impl VideoGrabber {
         if draw_cursor {
             self.canvas.draw_cursor(view);
         }
-        let pixels = self.canvas.pixels()?;
-        if pixels == self.previous {
-            return Ok(None);
-        }
-        self.previous.clear();
-        self.previous.extend_from_slice(pixels);
-        Ok(Some(crate::pixels::nv12(size.0, size.1, pixels)?))
+        self.converter.update(self.canvas.pixels()?)
     }
 }
 
