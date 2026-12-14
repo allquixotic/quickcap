@@ -389,8 +389,15 @@ mod verify {
         println!("PASS left click and config button select config.json in Explorer");
 
         menu(tray, 2, output)?;
-        wait(|| find(w!("quickcap")).is_some(), 5).context("Help menu item")?;
-        close(find(w!("quickcap")).unwrap())?;
+        // The normal window stays visible while the menu is open. Wait for
+        // Help to activate it before posting Close, or Help may race Close.
+        wait(
+            // SAFETY: Compare a borrowed handle with the foreground window.
+            || unsafe { GetForegroundWindow() } == controls,
+            5,
+        )
+        .context("Help should bring the open controls to the foreground")?;
+        close(controls).context("Close controls after Help")?;
         menu(tray, 1, output)?;
         wait(|| find(w!("About quickcap")).is_some(), 5).context("About menu item")?;
         let about = find(w!("About quickcap")).unwrap();
