@@ -6,8 +6,9 @@ No installer, administrator rights, GPU, background service, codec download,
 FFmpeg, or separately installed runtime is required.
 
 [Download the latest signed Windows x64 release](https://github.com/allquixotic/quickcap/releases/latest).
-Download `quickcap.exe` and run it directly. Release assets also include SHA-256
-checksums and a GitHub provenance bundle.
+Run `quickcap.exe` directly or extract it from `quickcap.zip` first. Both
+downloads provide the same signed executable. Release assets also include
+SHA-256 checksums and a GitHub provenance bundle.
 
 The UI uses Slint's software renderer. Capture uses GDI. Encoding uses Windows'
 software Media Foundation H.264 and AAC encoders with hardware transforms disabled.

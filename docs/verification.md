@@ -29,6 +29,14 @@ this release include the following.
 - This VM reported invalid default input timestamps. The arrival-time fallback
   handled 6,012 packets with no queue drops. WASAPI reported one discontinuity.
   Regression tests cover a minute of invalid timestamps and genuine gaps.
+- The [release workflow](https://github.com/allquixotic/quickcap/actions/runs/49392418474)
+  passed all 24 Windows tests, Azure signing and the signed executable smoke
+  test. The published executable matched its checksum and GitHub attestation.
+  Windows verified Sean McNamara's signature and the Microsoft timestamp.
+- The [v0.2.0 ZIP](https://github.com/allquixotic/quickcap/releases/download/v0.2.0/quickcap.zip)
+  packages that existing download. The packaging step passed locally in
+  PowerShell on Windows and macOS. Extracting the published archive produced
+  one file identical to the signed executable.
 
 Device-specific routing, extended clock drift, protected surfaces and all
 possible display layouts remain outside these checks.

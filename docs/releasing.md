@@ -20,11 +20,13 @@ an existing tag. It calls the same build workflow, then:
 3. Signs using Azure Artifact Signing with a SHA-256 digest and RFC 3161 timestamp.
 4. Verifies Authenticode, the expected publisher, and the timestamp certificate.
 5. Runs the synthetic media smoke test on the exact signed executable.
-6. Computes SHA-256 after signing and creates GitHub build provenance.
-7. Publishes `quickcap.exe`, `SHA256SUMS`, and
+6. Packs the signed executable into `quickcap.zip`, extracts it and checks
+   that the only entry is a byte-identical `quickcap.exe` at the root.
+7. Computes SHA-256 and creates GitHub build provenance for both downloads.
+8. Publishes `quickcap.exe`, `quickcap.zip`, `SHA256SUMS`, and
    `quickcap-attestation.sigstore.json` with generated release notes.
 
-Failed tests, signing, publisher verification, or attestation stop publication.
+Failed tests, signing, publisher verification, packaging or attestation stop publication.
 There is no unsigned release fallback. All external Actions are pinned to full
 commits. Pull requests receive read-only permissions and no signing environment.
 Interactive tray and real desktop/audio tests are run separately on Windows 11;
@@ -87,6 +89,11 @@ Digital Signatures properties, and verify GitHub provenance:
 ```text
 gh attestation verify quickcap.exe --repo allquixotic/quickcap
 ```
+
+For v0.2.0 the ZIP was added after publication. Its SHA-256 is in the
+[release notes](https://github.com/allquixotic/quickcap/releases/tag/v0.2.0).
+Extract the executable to check it against that release's `SHA256SUMS`
+and provenance bundle. Subsequent releases cover both downloads directly.
 
 Official references: [Azure signing action](https://github.com/Azure/artifact-signing-action),
 [OpenID Connect setup](https://github.com/Azure/login#login-with-openid-connect-oidc-recommended),

@@ -85,13 +85,28 @@ jobs:
           $process = Start-Process -FilePath .\dist\quickcap.exe -ArgumentList @('--smoke-test', "`"$folder`"") -Wait -PassThru -NoNewWindow
           if ($process.ExitCode -ne 0) { throw 'Signed executable smoke test failed' }
           Get-Content (Join-Path $folder 'result.txt')
-          $hash = (Get-FileHash dist\quickcap.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  quickcap.exe" | Set-Content dist\SHA256SUMS -Encoding ascii
-      - name: Attest signed executable
+      - name: Package signed executable and verify ZIP contents
+        shell: pwsh
+        working-directory: dist
+        run: |
+          Compress-Archive -LiteralPath quickcap.exe -DestinationPath quickcap.zip
+          $unpacked = Join-Path $env:RUNNER_TEMP 'quickcap-unpacked'
+          Expand-Archive -LiteralPath quickcap.zip -DestinationPath $unpacked
+          $files = @(Get-ChildItem -LiteralPath $unpacked -Force)
+          $exeHash = (Get-FileHash quickcap.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($files.Count -ne 1 -or $files[0].Name -cne 'quickcap.exe' -or
+              (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash -ne $exeHash) {
+            throw 'ZIP must contain only the verified quickcap.exe at its root'
+          }
+          $zipHash = (Get-FileHash quickcap.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("$exeHash  quickcap.exe", "$zipHash  quickcap.zip") | Set-Content SHA256SUMS -Encoding ascii
+      - name: Attest signed executable and ZIP
         id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/quickcap.exe
+          subject-path: |
+            dist/quickcap.exe
+            dist/quickcap.zip
       - name: Preserve provenance bundle
         run: Copy-Item '${{ steps.provenance.outputs.bundle-path }}' dist/quickcap-attestation.sigstore.json
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -100,5 +115,6 @@ jobs:
           generate_release_notes: true
           files: |
             dist/quickcap.exe
+            dist/quickcap.zip
             dist/SHA256SUMS
             dist/quickcap-attestation.sigstore.json

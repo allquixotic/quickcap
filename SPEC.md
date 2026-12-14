@@ -20,7 +20,7 @@ Small portable Windows x64 tray tool: JPEG screenshots, desktop, region and wind
 - I.tray: resident icon, red recording indicator; hover/left click show Slint hotkey controls. Right menu: Exit, About, Help; Help = left click. Explorer restart recovery.
 - I.ui: Slint recording controls, hotkeys, config reveal, status and elapsed time. Native drag region or click window, Escape cancels. Countdown off/3/5/10 s. Any video key cancels countdown or stops and saves.
 - I.test: `--smoke-test <directory>` records synthetic H.264 + AAC clip and JPEG without desktop. `--capture-test <directory>` exercises GDI and default input.
-- I.release: public `allquixotic/quickcap`; Windows-only GitHub Actions build/test; signed `quickcap.exe`, checksums and provenance on version tag; OIDC Azure configuration documented.
+- I.release: public `allquixotic/quickcap`, Windows-only GitHub Actions build/test, signed `quickcap.exe` and `quickcap.zip`, checksums and provenance on version tag, documented Azure OIDC configuration.
 
 ## §V INVARIANTS
 V1: Valid dimensions, aspect retained within even-pixel rounding, no upscale, ≤1920×1080; negative-origin regions supported.
@@ -42,6 +42,7 @@ V16: Persist validated recording settings. Skip redundant conversions and retain
 V17: Detect active source channels before opening MP4. Preserve stereo, center mono when mixing. Clock counts sample frames.
 V18: Reject out-of-buffer or invalid device timestamps. Keep audio contiguous across polling jitter and re-anchor after gaps.
 V19: Keep one video sample per successful poll, including unchanged frames. Reuse converted pixels.
+V20: ZIP contains only the signed quickcap.exe at its root. Extract and verify SHA-256 before publication.
 
 ## §T TASKS
 id|status|task|cites
@@ -57,6 +58,7 @@ T8|x|Publish public repository; configure Windows CI, Azure OIDC and initial sig
 T9|x|Configurable software recording, input selection, window capture and recording controls|V1,V2,V3,V4,V5,V6,V7,V9,V10,V11,V12,V15,V16,V17,I.config,I.ui,I.hotkeys,I.test
 T10|x|Recover from incorrect device timestamps|V5,V10,V17,V18
 T11|x|Preserve video frame cadence over still periods|V6,V16,V19
+T12|x|Package and verify the signed executable as a ZIP alongside the standalone download|V14,V20,I.release
 
 ## §B BUGS
 id|date|cause|fix
