@@ -12,7 +12,7 @@ framework, or network code.
 | Temporary selector | Frozen desktop overlay; physical coordinates and mouse selection |
 | Recording | Media Foundation sink writer, interleaving samples, MP4 finalization |
 | Capture | GDI downscale, cursor composition, parallel RGB→NV12 conversion |
-| Two audio workers | Independent WASAPI loopback and microphone capture |
+| Audio workers | One per enabled source, plus a temporary worker to list active inputs |
 | Rayon pool | Parallel pixel rows; lazily initialized |
 
 Idle startup does not initialize Media Foundation, WASAPI, the Rayon pool, or
@@ -36,30 +36,38 @@ keeps them open. A timer checks the icon and full window bounds only while a
 hover preview is visible, allowing the pointer to move into it before dismissal.
 About is created on first use. Both windows use the same explicit light palette.
 
-Capture uses a top-down GDI DIB at final dimensions. `StretchBlt` with HALFTONE
-performs the downscale before copying pixels into Rust-owned memory. RGB→NV12 uses
-BT.601 limited range, matched by video media-type attributes. A two-frame queue
-bounds encoder backlog. Frame timestamps are based on capture time, not the speed
-of the encoder; a delayed sample extends the previous frame instead of compressing
-elapsed time.
+Capture uses a reusable top-down GDI DIB. Unscaled desktop and region frames
+use BitBlt. StretchBlt with HALFTONE handles downscaling. The picker resolves
+a clicked point after destroying the overlay. Window mode checks the handle,
+owning process and thread at each poll. PrintWindow renders to a separate DIB
+at the current window size. The result fits inside a fixed canvas with black
+padding as needed. Capture stops if the window disappears, is minimized or
+becomes unavailable. PrintWindow is synchronous and depends on the target app
+responding and drawing its content.
 
-WASAPI uses each endpoint's native mix format. Packet timestamps are converted
-from the same QPC timebase used to start video. PCM is downmixed and linearly
-resampled to 48 kHz mono. Per-endpoint packet queues are bounded. Mixing leaves
-100 ms for audio arrival, drops obsolete packets and saturates to signed 16-bit
-PCM. The MP3 encoder receives fixed 1152-sample blocks regardless of polling
-cadence; the final block pads at most 1151 samples. Missing devices contribute
-silence. Finalization flushes the audio and
-video encoder through the sink writer before renaming the file.
+The capture thread compares the composited DIB with the last frame before
+converting to limited-range BT.601 NV12. A single queued update and one pending
+frame bound the pipeline. If encoding falls behind, the next poll uses the
+current elapsed time. Repeated images extend the pending sample for up to a
+second. The encoder uses quality-based variable bitrate, H.264 High and
+software transforms. Time and duration come from differences between absolute
+frame timestamps. Still periods and skipped polls preserve elapsed time.
 
-Unsafe blocks contain Win32/COM calls or bounded copies from native allocations.
-Each block documents ownership and validity. COM initialization is scoped to the
-worker thread. GDI objects are restored before deletion. Clipboard memory is
-transferred only after a successful `SetClipboardData`. Worker shutdown releases
-WASAPI buffers, stops clients, joins capture workers and finalizes the writer.
+Each enabled WASAPI worker opens its own endpoint, reports the shared-mode
+channel count, then waits for the common start time. The writer opens with
+one AAC-LC stream if any source is enabled. A stereo or multichannel endpoint
+selects stereo. Mono samples feed both channels when mixed with stereo.
+With both sources off, no endpoint starts and no audio stream is created.
 
-Known boundaries: the initial version captures the virtual desktop or one region,
-not individual windows, and does not migrate a recording when display topology or
-default audio devices change. OS capture exclusions apply. A `.partial.mp4` left
-by abrupt termination is not guaranteed recoverable. Ten frames/second and mono
-audio are deliberate fixed settings, not a general-purpose media editor.
+Packet timestamps use the same QPC timebase as video. The mixer resamples each
+channel to 48 kHz, allows 100 ms for packet arrival, clips late packets and
+saturates to signed 16-bit PCM. Bounded queues limit memory. Positions count
+sample frames regardless of channel count. Each AAC submission contains 1024
+frames per channel, with up to 1023 frames of padding on the last submission.
+Missing devices contribute silence. The sink writer finalizes before rename.
+A crash can leave an incomplete `.partial.mp4`.
+
+Unsafe blocks document Win32/COM calls and bounded copies from native allocations.
+COM initialization is scoped to the worker. GDI objects are restored before
+deletion. Clipboard memory transfers only after successful `SetClipboardData`.
+Shutdown releases WASAPI buffers, stops clients and joins capture workers.

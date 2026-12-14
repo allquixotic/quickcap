@@ -1,5 +1,30 @@
 # Verification
 
+## 0.2.0
+
+Tested on Windows 11 build 26100.10251 with the x64 MSVC target. Checks for
+this release include the following.
+
+- Portable tests cover six-key upgrades, settings persistence and validation,
+  external config edits, fixed-canvas resizing, AAC block timing and stereo
+  resampling, mixing and interleaving.
+- Native tests reopen finalized video-only, mono and stereo files with the
+  Windows Media Foundation source reader. They check the codecs, channel
+  count, 48 kHz sampling frequency and first video timestamp.
+- The interactive checks used a test window with changing text and a moving
+  progress bar. They exercised selection, countdown cancellation, instant
+  start, window movement and resize, automatic saving on close, desktop
+  capture and cross-shortcut stop. The window recording kept its original
+  900×500 canvas after the source shrank to 670×420.
+- Independent FFprobe and FFmpeg checks covered progressive H.264 High
+  4:2:0, video-only 1920×1080, a selected input mixed with playback into
+  stereo AAC-LC and a complete decode. File sizes vary with content.
+
+Device-specific routing, extended clock drift, protected surfaces and all
+possible display layouts remain outside these checks.
+
+## 0.1.0
+
 Validated on 2026-10-20 using stable Rust 1.99.1, targeting
 `x86_64-pc-windows-msvc`. The Windows client was Windows 11 24H2, build 26100.9711,
 on the `games` VM. Runtime tests ran through `asuser` as

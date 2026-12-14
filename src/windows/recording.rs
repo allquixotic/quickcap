@@ -1,10 +1,10 @@
 use super::{
     audio::{self, Audio},
-    capture::{self, Grabber},
+    capture::{self, Grabber, Target, VideoGrabber},
     media::{Com, Writer},
     paths,
 };
-use crate::{geometry::Rect, pixels::Frame, timeline::*};
+use crate::{config::Recording, pixels::Frame, timeline::*};
 use anyhow::{Context, Result};
 use std::{
     path::{Path, PathBuf},
@@ -24,118 +24,136 @@ pub struct Outcome {
 }
 
 pub fn record(
-    region: Rect,
+    target: Target,
+    options: Recording,
     folder: &Path,
     stop: Arc<AtomicBool>,
     started: impl FnOnce(),
 ) -> Result<Outcome> {
     let _com = Com::new()?;
-    let (w, h) = region.output_size()?;
+    options.validate()?;
+    let fps = options.fps;
+    let limit = options.max_height;
+    let (w, h) = target.bounds()?.fit((limit * 16 / 9, limit))?;
     let (partial, reservation) = paths::reserve(folder, "partial.mp4")?;
     drop(reservation);
-    let writer = Writer::new(&partial, w, h)?;
-    let grabber = Grabber::new(region, false)?;
-    let first = grabber.grab(true)?.nv12()?;
-    drop(grabber);
+    let mut audio = options.has_audio().then(|| Audio::prepare(&options));
+    let channels = audio.as_ref().map_or(0, |a| a.channels);
+    let writer = Writer::new(&partial, w, h, &options, channels)?;
     let epoch_qpc = audio::clock_100ns()?;
     let epoch = Instant::now();
-    log::info!(
-        "Recording started: {}; {}x{} at {FPS} fps",
-        partial.display(),
-        w,
-        h
-    );
-    let mut audio = Audio::start(epoch_qpc);
-    let capture_stop = Arc::new(AtomicBool::new(false));
-    let end = capture_stop.clone();
-    let (tx, rx) = mpsc::sync_channel(2);
+    if let Some(a) = &mut audio {
+        a.start(epoch_qpc);
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    let end = stop.clone();
     let capture = thread::spawn(move || -> Result<()> {
-        let grabber = Grabber::new(region, false)?;
-        while !end.load(Ordering::Acquire) {
-            let index = (epoch.elapsed().as_secs_f64() * FPS as f64) as u64;
-            let frame = grabber.grab(true)?.nv12()?;
-            match tx.try_send((index, frame)) {
-                Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
-                Err(mpsc::TrySendError::Disconnected(_)) => break,
+        let mut grabber = VideoGrabber::new(target, (w, h))?;
+        let mut index = 0;
+        loop {
+            let frame = grabber.next_frame(options.cursor)?;
+            // Bound the queue. A lagging encoder skips future polls, never a
+            // changed frame that the next poll might classify as unchanged.
+            if tx.send((index, frame)).is_err() {
+                break;
             }
-            let next = Duration::from_secs_f64((index + 1) as f64 / FPS as f64);
+            let next = Duration::from_secs_f64((index + 1) as f64 / fps as f64);
             if let Some(delay) = next.checked_sub(epoch.elapsed()) {
-                thread::sleep(delay);
+                thread::park_timeout(delay);
             }
+            if end.load(Ordering::Acquire) {
+                break;
+            }
+            index = ((epoch.elapsed().as_secs_f64() * fps as f64) as u64).max(index + 1);
         }
         Ok(())
     });
-    started();
-    let mut pending = (0, first);
     let mut audio_pos = 0;
     let mut dropped = 0;
+    let mut pending: Option<(u64, Vec<u8>)> = None;
+    let mut started = Some(started);
+    let mut last_poll = 0;
     let result = (|| -> Result<()> {
-        while !stop.load(Ordering::Acquire) {
+        while pending.is_none() || !stop.load(Ordering::Acquire) {
             match rx.recv_timeout(Duration::from_millis(25)) {
-                Ok((index, frame)) if index > pending.0 => {
-                    writer.video(
-                        &pending.1,
-                        frame_time(pending.0),
-                        frame_time(index - pending.0),
-                    )?;
-                    dropped += index - pending.0 - 1;
-                    pending = (index, frame);
+                Ok((index, change)) => {
+                    dropped += index.saturating_sub(last_poll + 1);
+                    last_poll = index;
+                    if let Some(started) = started.take() {
+                        log::info!(
+                            "Recording started: {}; {w}x{h} at {fps} fps, {channels} audio channels",
+                            partial.display()
+                        );
+                        started();
+                    }
+                    // Hold identical frames for up to a second. Use timestamp
+                    // differences so fractional frame durations never accumulate.
+                    if let Some((previous, bytes)) = &mut pending
+                        && (change.is_some() || index - *previous >= u64::from(fps))
+                    {
+                        let time = frame_time(*previous, fps);
+                        writer.video(bytes, time, frame_time(index, fps) - time)?;
+                        *previous = index;
+                    }
+                    if let Some(bytes) = change {
+                        pending = Some((index, bytes));
+                    }
                 }
-                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    anyhow::bail!("Screen capture worker stopped")
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            // Leave 100 ms for device packets to arrive; silence covers missing devices.
-            let available = epoch.elapsed().saturating_sub(Duration::from_millis(100));
-            write_audio(
-                &writer,
-                &mut audio,
-                &mut audio_pos,
-                (available.as_secs_f64() * SAMPLE_RATE as f64) as u64,
-                false,
-            )?;
+            if let Some(audio) = &mut audio {
+                let available = epoch.elapsed().saturating_sub(Duration::from_millis(100));
+                write_audio(
+                    &writer,
+                    audio,
+                    &mut audio_pos,
+                    (available.as_secs_f64() * SAMPLE_RATE as f64) as u64,
+                    false,
+                )?;
+            }
         }
         Ok(())
     })();
     let duration = epoch.elapsed();
+    stop.store(true, Ordering::Release);
+    drop(rx);
+    capture.thread().unpark();
+    let capture_result = capture
+        .join()
+        .map_err(|_| anyhow::anyhow!("Capture worker panicked"))?;
+    result?;
+    let mut warnings = Vec::new();
+    if let Err(error) = capture_result {
+        if pending.is_none() {
+            return Err(error);
+        }
+        let warning = format!("Capture ended early: {error:#}");
+        log::warn!("{warning}");
+        warnings.push(warning);
+    }
+    let (index, bytes) = pending.context("No video frames captured")?;
+    let time = frame_time(index, fps);
+    let end = (duration.as_nanos() / 100) as i64;
+    writer.video(&bytes, time, (end - time).max(1))?;
+    if let Some(audio) = &mut audio {
+        audio.stop();
+        write_audio(
+            &writer,
+            audio,
+            &mut audio_pos,
+            (duration.as_secs_f64() * SAMPLE_RATE as f64).ceil() as u64,
+            true,
+        )?;
+        warnings.extend(audio.warnings());
+    }
     if dropped > 0 {
         log::warn!(
             "Video skipped {dropped} frames under load in {:.1} seconds",
             duration.as_secs_f64()
         );
     }
-    capture_stop.store(true, Ordering::Release);
-    let capture_result = capture
-        .join()
-        .map_err(|_| anyhow::anyhow!("Capture worker panicked"))?;
-    audio.stop();
-    result?;
-    capture_result?;
-    let end = (duration.as_nanos() / 100) as i64;
-    writer.video(
-        &pending.1,
-        frame_time(pending.0),
-        (end - frame_time(pending.0)).max(1),
-    )?;
-    write_audio(
-        &writer,
-        &mut audio,
-        &mut audio_pos,
-        (duration.as_secs_f64() * SAMPLE_RATE as f64).ceil() as u64,
-        true,
-    )?;
-    let warnings = audio.warnings();
-    writer.finish()?;
-    let path = partial.with_file_name(
-        partial
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .replace(".partial.mp4", ".mp4"),
-    );
-    // Windows rename fails if destination already exists; never overwrite.
-    std::fs::rename(&partial, &path).context("Publish completed MP4")?;
+    let path = publish(writer, &partial)?;
     log::info!(
         "Saved {}; {:.1} seconds",
         path.display(),
@@ -148,6 +166,14 @@ pub fn record(
     })
 }
 
+fn publish(writer: Writer, partial: &Path) -> Result<PathBuf> {
+    writer.finish()?;
+    let path = partial.with_extension("").with_extension("mp4");
+    // Windows rename fails if destination already exists; never overwrite.
+    std::fs::rename(partial, &path).context("Publish completed MP4")?;
+    Ok(path)
+}
+
 fn write_audio(
     writer: &Writer,
     audio: &mut Audio,
@@ -157,8 +183,8 @@ fn write_audio(
 ) -> Result<()> {
     let aligned_end = audio_boundary(end, final_block);
     while *position < aligned_end {
-        let count = MP3_SAMPLES as usize;
-        let pcm = pcm16(&audio.mix(*position, count));
+        let count = AAC_SAMPLES as usize;
+        let pcm = pcm16(&audio.mix(*position, count), audio.channels);
         writer.audio(
             &pcm,
             sample_time(*position),
@@ -181,7 +207,13 @@ pub fn smoke_test(folder: &Path, live: bool) -> Result<String> {
             thread::sleep(Duration::from_secs(4));
             end.store(true, Ordering::Release);
         });
-        let result = record(region, folder, stop, || {});
+        let result = record(
+            Target::Area(region),
+            Recording::default(),
+            folder,
+            stop,
+            || {},
+        );
         let _ = timer.join();
         let result = result?;
         return Ok(format!(
@@ -192,12 +224,19 @@ pub fn smoke_test(folder: &Path, live: bool) -> Result<String> {
             result.dropped
         ));
     }
+    synthetic(folder, 1)
+}
+
+fn synthetic(folder: &Path, channels: u32) -> Result<String> {
     let _com = Com::new()?;
     let (partial, reservation) = paths::reserve(folder, "partial.mp4")?;
     drop(reservation);
-    let writer = Writer::new(&partial, 640, 360)?;
+    let options = Recording::default();
+    let writer = Writer::new(&partial, 640, 360, &options, channels)?;
+    let fps = options.fps;
+    let frames = u64::from(fps) * 3;
     let mut audio_pos = 0;
-    for n in 0..30u64 {
+    for n in 0..frames {
         let mut frame = Frame {
             width: 640,
             height: 360,
@@ -215,33 +254,32 @@ pub fn smoke_test(folder: &Path, live: bool) -> Result<String> {
         if n == 0 {
             capture::jpeg(&frame, folder)?;
         }
-        writer.video(&frame.nv12()?, frame_time(n), frame_time(1))?;
-        while audio_pos < audio_boundary((n + 1) * 4800, n == 29) {
-            let samples = (0..MP3_SAMPLES)
+        let start = frame_time(n, fps);
+        writer.video(&frame.nv12()?, start, frame_time(n + 1, fps) - start)?;
+        while audio_pos
+            < audio_boundary(
+                (n + 1) * SAMPLE_RATE as u64 / u64::from(fps),
+                n + 1 == frames,
+            )
+        {
+            let samples = (0..AAC_SAMPLES)
                 .map(|i| {
-                    ((audio_pos + i) as f64 * std::f64::consts::TAU * 440.0 / 48000.0).sin() as f32
-                        * 0.2
+                    let angle =
+                        (audio_pos + i) as f64 * std::f64::consts::TAU * 440.0 / SAMPLE_RATE as f64;
+                    [angle.sin() as f32 * 0.2, (angle * 2.0).sin() as f32 * 0.2]
                 })
                 .collect::<Vec<_>>();
             writer.audio(
-                &pcm16(&samples),
+                &pcm16(&samples, channels),
                 sample_time(audio_pos),
-                sample_time(MP3_SAMPLES),
+                sample_time(audio_pos + AAC_SAMPLES) - sample_time(audio_pos),
             )?;
-            audio_pos += MP3_SAMPLES;
+            audio_pos += AAC_SAMPLES;
         }
     }
-    writer.finish()?;
-    let path = partial.with_file_name(
-        partial
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .replace(".partial.mp4", ".mp4"),
-    );
-    std::fs::rename(&partial, &path)?;
+    let path = publish(writer, &partial)?;
     Ok(format!(
-        "OK\nMP4={}\nExpected=H264 640x360 10fps + MP3 mono 48000Hz 64kbps; 3 seconds\n",
+        "OK\nMP4={}\nExpected=H264 640x360 {fps}fps + AAC-LC {channels}ch 48000Hz; 3 seconds\n",
         path.display()
     ))
 }
@@ -249,7 +287,7 @@ pub fn smoke_test(folder: &Path, live: bool) -> Result<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn windows_software_h264_mp3_smoke() {
+    fn windows_software_h264_aac_smoke() {
         let folder = std::env::temp_dir().join(format!(
             "quickcap-smoke-{}-{:?}",
             std::process::id(),
@@ -267,10 +305,42 @@ mod tests {
             .find(|p| p.extension().is_some_and(|e| e == "mp4"))
             .unwrap();
         assert!(!mp4.to_string_lossy().contains("partial"));
+        crate::windows::media::check_streams(mp4, 1).unwrap();
         let bytes = std::fs::read(mp4).unwrap();
         for tag in [b"ftyp", b"moov", b"avc1", b"mp4a"] {
             assert!(bytes.windows(4).any(|s| s == tag));
         }
+        let stereo = folder.join("stereo");
+        std::fs::create_dir_all(&stereo).unwrap();
+        super::synthetic(&stereo, 2).unwrap();
+        let file = std::fs::read_dir(&stereo)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|s| s == "mp4"))
+            .unwrap();
+        crate::windows::media::check_streams(&file, 2).unwrap();
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn v4_silent_mp4_finalizes_and_reopens() {
+        use super::*;
+        let _com = Com::new().unwrap();
+        let options = Recording {
+            input: crate::config::Input::Off,
+            ..Default::default()
+        };
+        let folder = std::env::temp_dir();
+        let (partial, reservation) = paths::reserve(&folder, "partial.mp4").unwrap();
+        drop(reservation);
+        let writer = Writer::new(&partial, 1920, 1080, &options, 0).unwrap();
+        let pixels = vec![128; 1920 * 1080 * 3 / 2];
+        writer.video(&pixels, 0, 10_000_000).unwrap();
+        writer.video(&pixels, 10_000_000, 5_000_000).unwrap();
+        let mp4 = publish(writer, &partial).unwrap();
+        assert!(!partial.exists());
+        crate::windows::media::check_streams(&mp4, 0).unwrap();
+        std::fs::remove_file(mp4).unwrap();
     }
 }

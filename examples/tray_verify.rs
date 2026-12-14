@@ -340,15 +340,15 @@ mod verify {
         ensure!(visible(controls), "Left-click help did not remain open");
         let mut client = RECT::default();
         let mut origin = POINT::default();
-        // SAFETY: Read-only geometry for our known 540×600 Slint layout.
+        // SAFETY: Read-only geometry for our known 596×548 Slint layout.
         unsafe {
             GetClientRect(controls, &mut client)?;
             windows::Win32::Graphics::Gdi::ClientToScreen(controls, &mut origin).ok()?;
         }
-        // Center of the first button, below the six hotkey rows.
+        // Config button at the left of the footer.
         click(
-            origin.x + client.right / 2,
-            origin.y + client.bottom * 32 / 100,
+            origin.x + client.right * 13 / 100,
+            origin.y + client.bottom * 94 / 100,
         )?;
         wait(|| title(tray).starts_with("Config file shown"), 15).with_context(|| {
             format!("Config button did not reveal file; status: {}", title(tray))

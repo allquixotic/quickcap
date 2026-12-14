@@ -21,6 +21,10 @@ impl Rect {
     }
 
     pub fn output_size(self) -> Result<(u32, u32)> {
+        self.fit((1920, 1080))
+    }
+
+    pub fn fit(self, limit: (u32, u32)) -> Result<(u32, u32)> {
         ensure!(
             self.width >= 2 && self.height >= 2,
             "Capture area must be at least 2×2 pixels"
@@ -29,8 +33,8 @@ impl Rect {
             self.width <= 32768 && self.height <= 32768,
             "Capture area too large"
         );
-        let scale = (1920.0 / self.width as f64)
-            .min(1080.0 / self.height as f64)
+        let scale = (limit.0 as f64 / self.width as f64)
+            .min(limit.1 as f64 / self.height as f64)
             .min(1.0);
         let width = ((self.width as f64 * scale) as u32) & !1;
         let height = ((self.height as f64 * scale) as u32) & !1;
@@ -78,6 +82,20 @@ mod tests {
             })
         );
         assert!(Rect::from_points((2, 2), (2, 50)).is_none());
+    }
+    #[test]
+    fn v15_resize_fits_existing_canvas_without_upscaling() {
+        let rect = Rect::from_points((-100, 0), (1820, 1080)).unwrap();
+        assert_eq!(rect.fit((1280, 720)).unwrap(), (1280, 720));
+        assert_eq!(rect.fit((800, 600)).unwrap(), (800, 450));
+        assert_eq!(rect.fit((1920, 1080)).unwrap(), (1920, 1080));
+        assert_eq!(
+            Rect::from_points((0, 0), (381, 301))
+                .unwrap()
+                .fit((800, 600))
+                .unwrap(),
+            (380, 300)
+        );
     }
     #[test]
     fn pathological_geometry_is_rejected() {

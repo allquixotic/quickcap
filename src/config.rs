@@ -2,22 +2,15 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::Path};
 
-pub const ACTION_LABELS: [&str; 6] = [
-    "Desktop → clipboard",
-    "Desktop → JPEG",
-    "Region → clipboard",
-    "Region → JPEG",
-    "Desktop → MP4",
-    "Region → MP4",
-];
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub hotkeys: Hotkeys,
+    #[serde(default)]
+    pub recording: Recording,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hotkeys {
     pub desktop_clipboard: String,
@@ -26,12 +19,91 @@ pub struct Hotkeys {
     pub region_file: String,
     pub desktop_video: String,
     pub region_video: String,
+    #[serde(default)]
+    pub window_video: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Input {
+    Off,
+    #[default]
+    Default,
+    Device(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    Compact,
+    Balanced,
+    Detail,
+}
+
+pub const FRAME_RATES: [u32; 4] = [10, 15, 20, 30];
+pub const COUNTDOWNS: [u8; 4] = [0, 3, 5, 10];
+pub const LIMITS: [u32; 2] = [720, 1080];
+pub const QUALITIES: [Quality; 3] = [Quality::Compact, Quality::Balanced, Quality::Detail];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Recording {
+    pub fps: u32,
+    pub max_height: u32,
+    pub quality: Quality,
+    pub countdown: u8,
+    pub cursor: bool,
+    pub input: Input,
+    pub system_audio: bool,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
+            fps: 15,
+            max_height: 1080,
+            quality: Quality::Balanced,
+            countdown: 3,
+            cursor: true,
+            input: Input::Default,
+            system_audio: false,
+        }
+    }
+}
+
+impl Recording {
+    pub fn has_audio(&self) -> bool {
+        self.input != Input::Off || self.system_audio
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            FRAME_RATES.contains(&self.fps),
+            "Expected 10, 15, 20 or 30 fps"
+        );
+        ensure!(
+            LIMITS.contains(&self.max_height),
+            "Expected 720 or 1080 for max_height"
+        );
+        ensure!(
+            COUNTDOWNS.contains(&self.countdown),
+            "Expected countdown of 0, 3, 5 or 10 seconds"
+        );
+        if let Input::Device(id) = &self.input {
+            ensure!(
+                !id.trim().is_empty() && !id.contains('\0'),
+                "Invalid audio input ID"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
         let key = |n| format!("Ctrl+Alt+Shift+{n}");
         Self {
+            recording: Recording::default(),
             hotkeys: Hotkeys {
                 desktop_clipboard: key(1),
                 desktop_file: key(2),
@@ -39,24 +111,49 @@ impl Default for Config {
                 region_file: key(4),
                 desktop_video: key(5),
                 region_video: key(6),
+                window_video: Some(key(7)),
             },
         }
     }
 }
 
 impl Config {
-    pub fn strings(&self) -> [&str; 6] {
+    pub fn strings(&self) -> [&str; 7] {
         let h = &self.hotkeys;
-        [
+        let mut keys: [&str; 7] = [
             &h.desktop_clipboard,
             &h.desktop_file,
             &h.region_clipboard,
             &h.region_file,
             &h.desktop_video,
             &h.region_video,
-        ]
+            "",
+        ];
+        // A six-key config may already use the new default. Seven candidates
+        // ensure there is always a free shortcut among the configured keys.
+        keys[6] = h.window_video.as_deref().unwrap_or_else(|| {
+            [
+                "Ctrl+Alt+Shift+7",
+                "Ctrl+Alt+Shift+8",
+                "Ctrl+Alt+Shift+9",
+                "Ctrl+Alt+Shift+0",
+                "Ctrl+Alt+Shift+4",
+                "Ctrl+Alt+Shift+5",
+                "Ctrl+Alt+Shift+6",
+            ]
+            .into_iter()
+            .find(|key| {
+                let candidate = Binding::parse(key).ok();
+                keys[..6]
+                    .iter()
+                    .all(|s| Binding::parse(s).ok() != candidate)
+            })
+            .unwrap()
+        });
+        keys
     }
     pub fn bindings(&self) -> Result<Vec<Binding>> {
+        self.recording.validate()?;
         let mut seen = HashSet::new();
         self.strings()
             .into_iter()
@@ -66,6 +163,39 @@ impl Config {
                 Ok(binding)
             })
             .collect()
+    }
+    pub fn save_recording(&mut self, path: &Path, recording: Recording) -> Result<()> {
+        use std::io::Write;
+        recording.validate()?;
+        if recording == self.recording {
+            return Ok(());
+        }
+        let disk: Self = serde_json::from_slice(&fs::read(path)?)?;
+        ensure!(
+            &disk == self,
+            "Config changed on disk. Reload before editing recording settings."
+        );
+        let mut next = self.clone();
+        next.recording = recording;
+        next.hotkeys.window_video = Some(self.strings()[6].to_owned());
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        let write = (|| -> Result<()> {
+            file.write_all(&serde_json::to_vec_pretty(&next)?)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if write.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        write.context("Save recording settings")?;
+        *self = next;
+        Ok(())
     }
     pub fn load(path: &Path) -> Result<Self> {
         let config = match fs::read(path) {
@@ -150,8 +280,8 @@ mod tests {
     #[test]
     fn defaults_use_number_row_with_all_three_modifiers() {
         let b = Config::default().bindings().unwrap();
-        assert_eq!(b.len(), 6);
-        for (binding, key) in b.iter().zip(b'1'..=b'6') {
+        assert_eq!(b.len(), 7);
+        for (binding, key) in b.iter().zip(b'1'..=b'7') {
             assert_eq!(binding.modifiers, 7);
             assert_eq!(binding.key, u32::from(key));
         }
@@ -179,5 +309,65 @@ mod tests {
             .unwrap()
             .replace("\"hotkeys\"", "\"typo\"");
         assert!(serde_json::from_str::<Config>(&text).is_err());
+    }
+
+    #[test]
+    fn v2_legacy_hotkeys_and_v16_recording_persistence() {
+        let mut old = serde_json::to_value(Config::default()).unwrap();
+        old.as_object_mut().unwrap().remove("recording");
+        old["hotkeys"]
+            .as_object_mut()
+            .unwrap()
+            .remove("window_video");
+        old["hotkeys"]["desktop_file"] = "Shift+Ctrl+Alt+7".into();
+        let path =
+            std::env::temp_dir().join(format!("quickcap-config-{}.json", std::process::id()));
+        fs::write(&path, old.to_string()).unwrap();
+        let mut config = Config::load(&path).unwrap();
+        assert_eq!(config.recording, Recording::default());
+        assert_eq!(config.strings()[6], "Ctrl+Alt+Shift+8");
+        let settings = Recording {
+            countdown: 0,
+            input: Input::Device("stable id".into()),
+            ..Default::default()
+        };
+        config.save_recording(&path, settings.clone()).unwrap();
+        assert_eq!(Config::load(&path).unwrap().recording, settings);
+        fs::write(&path, old.to_string()).unwrap();
+        assert!(config.save_recording(&path, Recording::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), old.to_string());
+        fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn v5_audio_sources_are_independent() {
+        let mut options = Recording::default();
+        assert_eq!(options.input, Input::Default);
+        assert!(!options.system_audio);
+        for (input, playback, audio) in [
+            (Input::Default, false, true),
+            (Input::Off, false, false),
+            (Input::Off, true, true),
+            (Input::Device("id".into()), true, true),
+        ] {
+            options.input = input;
+            options.system_audio = playback;
+            assert_eq!(options.has_audio(), audio);
+        }
+    }
+    #[test]
+    fn invalid_recording_settings_rejected() {
+        for bad in [
+            r#"{"fps":0}"#,
+            r#"{"countdown":4}"#,
+            r#"{"max_height":2160}"#,
+            r#"{"input":{"device":""}}"#,
+            r#"{"input":"loopback"}"#,
+            r#"{"typo":3}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Recording>(bad).map_or(true, |s| s.validate().is_err()),
+                "{bad}"
+            );
+        }
     }
 }

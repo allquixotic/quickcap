@@ -237,28 +237,40 @@ mod verify {
         wait(|| files(&captures, "jpg") == jpg + 2, 5).context("Region JPEG")?;
         wait(|| status(handle).starts_with("Saved"), 5)?;
         println!("PASS region JPEG");
+        if config.recording.countdown != 0 {
+            hotkey(bindings[4])?;
+            wait(|| status(handle).starts_with("Recording starts"), 4)?;
+            hotkey(bindings[6])?;
+            wait(|| status(handle).starts_with("Cancelled"), 4)?;
+            ensure!(
+                files(&captures, "mp4") == mp4,
+                "Cancelled countdown created MP4"
+            );
+            println!("PASS countdown cancellation");
+        }
+        let wait_recording = || -> Result<()> {
+            wait(|| status(handle).starts_with("Recording —"), 18)?;
+            thread::sleep(Duration::from_secs(3));
+            Ok(())
+        };
         hotkey(bindings[4])?;
-        thread::sleep(Duration::from_millis(400));
-        hotkey(bindings[5])?;
-        thread::sleep(Duration::from_secs(4));
-        ensure!(
-            files(&captures, "mp4") == mp4,
-            "Cancelled countdown created MP4"
-        );
-        println!("PASS countdown cancellation");
-        hotkey(bindings[4])?;
-        thread::sleep(Duration::from_secs(6));
+        wait_recording()?;
         hotkey(bindings[5])?;
         wait(|| files(&captures, "mp4") == mp4 + 1, 20).context("Desktop recording stop/save")?;
         wait(|| status(handle).starts_with("Saved"), 5)?;
         println!("PASS desktop recording");
         hotkey(bindings[5])?;
         drag()?;
-        thread::sleep(Duration::from_secs(6));
-        hotkey(bindings[4])?;
+        wait_recording()?;
+        hotkey(bindings[6])?;
         wait(|| files(&captures, "mp4") == mp4 + 2, 20).context("Region recording stop/save")?;
         wait(|| status(handle).starts_with("Saved"), 5)?;
         println!("PASS region recording");
+        hotkey(bindings[6])?;
+        wait(|| selection().is_some(), 5).context("Window picker")?;
+        send(&[key(0x1b, false), key(0x1b, true)])?;
+        wait(|| status(handle).starts_with("Selection cancelled"), 5)?;
+        println!("PASS window picker cancellation");
         // Cancel one selection using the other video hotkey, then open another.
         hotkey(bindings[5])?;
         wait(|| selection().is_some(), 5)?;
@@ -322,7 +334,6 @@ mod verify {
             "Image copied to clipboard",
             "Saved",
             "Recording started:",
-            "Recording countdown cancelled",
             "Recording stop requested",
             "Exit requested",
             "Stopped",
@@ -353,7 +364,7 @@ mod verify {
         );
         println!("PASS persistent, concise log and fatal startup error");
         Ok(format!(
-            "PASS\nTray startup: {:.0} ms\nAll six hotkeys; both clipboard paths; desktop/region JPEG; countdown cancel; desktop/region MP4; cross-hotkey stop/save; selection cancellation/restart; Slint window close-to-tray; graceful exit; append-only concise log; fatal startup error logging.\nCaptures: {}",
+            "PASS\nTray startup: {:.0} ms\nAll seven hotkeys; window picker cancel; both clipboard paths; desktop/region JPEG; desktop/region MP4; cross-hotkey stop/save; selection cancellation/restart; Slint window close-to-tray; graceful exit; append-only concise log; fatal startup error logging.\nCaptures: {}",
             startup.as_secs_f64() * 1000.0,
             captures.display()
         ))

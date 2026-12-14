@@ -1,4 +1,7 @@
-use crate::timeline::{FPS, SAMPLE_RATE, VIDEO_BITRATE};
+use crate::{
+    config::{Quality, Recording},
+    timeline::SAMPLE_RATE,
+};
 use anyhow::{Context, Result};
 use std::path::Path;
 use windows::{
@@ -48,11 +51,17 @@ impl Drop for Foundation {
 pub struct Writer {
     writer: IMFSinkWriter,
     video: u32,
-    audio: u32,
+    audio: Option<u32>,
     _mf: Foundation,
 }
 impl Writer {
-    pub fn new(path: &Path, width: u32, height: u32) -> Result<Self> {
+    pub fn new(
+        path: &Path,
+        width: u32,
+        height: u32,
+        options: &Recording,
+        channels: u32,
+    ) -> Result<Self> {
         let mf = Foundation::new()?;
         // SAFETY: Media types are initialized before use, strings remain live,
         // and all COM calls execute on the owning worker's MTA.
@@ -61,23 +70,24 @@ impl Writer {
             MFCreateAttributes(&mut attrs, 4)?;
             let attrs = attrs.unwrap();
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 0)?;
-            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+            attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
             let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             let writer = MFCreateSinkWriterFromURL(PCWSTR(name.as_ptr()), None, &attrs)
                 .context("Create MP4 writer")?;
             let vout = MFCreateMediaType()?;
             vout.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             vout.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-            video_attrs(&vout, width, height)?;
-            vout.SetUINT32(&MF_MT_AVG_BITRATE, VIDEO_BITRATE)?;
-            vout.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)?;
+            video_attrs(&vout, width, height, options.fps)?;
+            // Media Foundation requires a nominal bitrate even in quality mode.
+            vout.SetUINT32(&MF_MT_AVG_BITRATE, 1_500_000)?;
+            vout.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
             let video = writer.AddStream(&vout)?;
             let vin = MFCreateMediaType()?;
             vin.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             vin.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-            video_attrs(&vin, width, height)?;
+            video_attrs(&vin, width, height, options.fps)?;
             let mut encoding = None;
-            MFCreateAttributes(&mut encoding, 3)?;
+            MFCreateAttributes(&mut encoding, 7)?;
             let encoding = encoding.unwrap();
             encoding.SetUINT32(
                 &CODECAPI_AVEncNumWorkerThreads,
@@ -86,46 +96,55 @@ impl Writer {
             encoding.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, 25)?;
             encoding.SetUINT32(
                 &CODECAPI_AVEncCommonRateControlMode,
-                eAVEncCommonRateControlMode_CBR.0 as u32,
+                eAVEncCommonRateControlMode_Quality.0 as u32,
             )?;
+            encoding.SetUINT32(
+                &CODECAPI_AVEncCommonQuality,
+                match options.quality {
+                    Quality::Compact => 58,
+                    Quality::Balanced => 70,
+                    Quality::Detail => 80,
+                },
+            )?;
+            // Reordering a long first sample can delay the first visible frame.
+            encoding.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0)?;
+            encoding.SetUINT32(&CODECAPI_AVEncMPVGOPSize, options.fps * 4)?;
+            encoding.SetUINT32(&CODECAPI_AVEncH264CABACEnable, 1)?;
             writer
                 .SetInputMediaType(video, &vin, &encoding)
                 .context("Configure software H.264 encoder")?;
-            // Use the encoder's advertised type, including its required
-            // MPEGLAYER3WAVEFORMAT extra data; a hand-built partial type fails.
-            let types = MFTranscodeGetAudioOutputAvailableTypes(
-                &MFAudioFormat_MP3,
-                MFT_ENUM_FLAG_SYNCMFT.0 as u32
-                    | MFT_ENUM_FLAG_LOCALMFT.0 as u32
-                    | MFT_ENUM_FLAG_SORTANDFILTER.0 as u32,
-                None,
-            )?;
-            let mut aout = None;
-            for i in 0..types.GetElementCount()? {
-                let candidate: IMFMediaType = types.GetElement(i)?.cast()?;
-                if candidate.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) == Ok(1)
-                    && candidate.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-                        == Ok(SAMPLE_RATE as u32)
-                    && candidate.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND) == Ok(8000)
-                {
-                    aout = Some(candidate);
-                    break;
-                }
-            }
-            let aout =
-                aout.context("Windows MP3 encoder does not advertise 48 kHz mono / 64 kbps")?;
-            let audio = writer.AddStream(&aout)?;
-            let ain = MFCreateMediaType()?;
-            ain.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-            ain.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-            ain.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 1)?;
-            ain.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE as u32)?;
-            ain.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-            ain.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 2)?;
-            ain.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE as u32 * 2)?;
-            writer
-                .SetInputMediaType(audio, &ain, None)
-                .context("Configure MP3 encoder")?;
+            let audio = if channels > 0 {
+                let aout = MFCreateMediaType()?;
+                aout.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                aout.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+                aout.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels)?;
+                aout.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE as u32)?;
+                aout.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                aout.SetUINT32(
+                    &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                    if channels == 2 { 16_000 } else { 12_000 },
+                )?;
+                aout.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+                aout.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)?;
+                let audio = writer.AddStream(&aout)?;
+                let ain = MFCreateMediaType()?;
+                ain.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                ain.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+                ain.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels)?;
+                ain.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE as u32)?;
+                ain.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                ain.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 2 * channels)?;
+                ain.SetUINT32(
+                    &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                    SAMPLE_RATE as u32 * 2 * channels,
+                )?;
+                writer
+                    .SetInputMediaType(audio, &ain, None)
+                    .context("Configure AAC-LC encoder")?;
+                Some(audio)
+            } else {
+                None
+            };
             writer.BeginWriting()?;
             Ok(Self {
                 writer,
@@ -139,7 +158,7 @@ impl Writer {
         self.write(self.video, bytes, time, duration)
     }
     pub fn audio(&self, bytes: &[u8], time: i64, duration: i64) -> Result<()> {
-        self.write(self.audio, bytes, time, duration)
+        self.write(self.audio.context("Audio disabled")?, bytes, time, duration)
     }
     fn write(&self, stream: u32, bytes: &[u8], time: i64, duration: i64) -> Result<()> {
         // SAFETY: Buffer allocation matches slice length; unlock precedes sample
@@ -166,11 +185,11 @@ impl Writer {
         unsafe { self.writer.Finalize().context("Finalize MP4") }
     }
 }
-unsafe fn video_attrs(mt: &IMFMediaType, w: u32, h: u32) -> windows::core::Result<()> {
+unsafe fn video_attrs(mt: &IMFMediaType, w: u32, h: u32, fps: u32) -> windows::core::Result<()> {
     // SAFETY: Caller provides a live, initialized media type; all values are scalars.
     unsafe {
         mt.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
-        mt.SetUINT64(&MF_MT_FRAME_RATE, ((FPS as u64) << 32) | 1)?;
+        mt.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1)?;
         mt.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
         mt.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         mt.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
@@ -179,3 +198,45 @@ unsafe fn video_attrs(mt: &IMFMediaType, w: u32, h: u32) -> windows::core::Resul
     }
 }
 use std::os::windows::ffi::OsStrExt;
+
+#[cfg(test)]
+pub fn check_streams(path: &Path, channels: u32) -> Result<()> {
+    let _com = Com::new()?;
+    let _mf = Foundation::new()?;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: The local file is finalized. Reader and types stay in this COM apartment.
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(PCWSTR(name.as_ptr()), None)?;
+        let video = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)?;
+        assert_eq!(video.GetGUID(&MF_MT_SUBTYPE)?, MFVideoFormat_H264);
+        let mut sample = None;
+        let mut flags = 0;
+        reader.ReadSample(
+            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+            0,
+            None,
+            Some(&mut flags),
+            None,
+            Some(&mut sample),
+        )?;
+        assert_eq!(
+            sample
+                .context("Missing first video sample")?
+                .GetSampleTime()?,
+            0
+        );
+        let stream = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0);
+        if channels > 0 {
+            let stream = stream?;
+            assert_eq!(stream.GetGUID(&MF_MT_SUBTYPE)?, MFAudioFormat_AAC);
+            assert_eq!(stream.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?, channels);
+            assert_eq!(
+                stream.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?,
+                SAMPLE_RATE as u32
+            );
+        } else {
+            assert!(stream.is_err());
+        }
+    }
+    Ok(())
+}

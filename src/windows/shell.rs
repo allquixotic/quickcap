@@ -436,7 +436,7 @@ unsafe extern "system" fn window_proc(
                                 tray(hwnd, state, NIM_MODIFY);
                             }
                             Command::Reload(bindings) => {
-                                for i in 0..6 {
+                                for i in 0..state.bindings.len() as i32 {
                                     let _ = UnregisterHotKey(Some(hwnd), i);
                                 }
                                 match register(hwnd, &bindings) {
@@ -459,7 +459,7 @@ unsafe extern "system" fn window_proc(
                                 }
                             }
                             Command::Quit => {
-                                for i in 0..6 {
+                                for i in 0..state.bindings.len() as i32 {
                                     let _ = UnregisterHotKey(Some(hwnd), i);
                                 }
                                 PostQuitMessage(0);
@@ -545,10 +545,12 @@ struct Selection {
     start: Option<(i32, i32)>,
     current: (i32, i32),
     result: Option<Rect>,
+    window: bool,
+    clicked: bool,
 }
 thread_local! {static SELECTION:RefCell<Option<Selection>>=const{RefCell::new(None)};}
 
-pub fn select(cancel: Arc<AtomicBool>) -> Result<Option<Rect>> {
+pub fn select(cancel: Arc<AtomicBool>, window: bool) -> Result<Option<capture::Target>> {
     let desktop = capture::desktop()?;
     let background = capture::Grabber::new(desktop, true)?.grab(false)?;
     // SAFETY: Selection window and state are confined to this dedicated thread.
@@ -570,6 +572,8 @@ pub fn select(cancel: Arc<AtomicBool>) -> Result<Option<Rect>> {
                 start: None,
                 current: (0, 0),
                 result: None,
+                window,
+                clicked: false,
             })
         });
         let hwnd = CreateWindowExW(
@@ -603,7 +607,13 @@ pub fn select(cancel: Arc<AtomicBool>) -> Result<Option<Rect>> {
         }
         let _ = KillTimer(Some(hwnd), 1);
         let _ = DestroyWindow(hwnd);
-        Ok(SELECTION.with(|s| s.borrow_mut().take().and_then(|s| s.result)))
+        let selection = SELECTION.with(|s| s.borrow_mut().take()).unwrap();
+        if window && selection.clicked {
+            let (x, y) = selection.current;
+            let window = capture::Window::at(desktop.x + x, desktop.y + y)?;
+            return Ok(Some(capture::Target::Window(window)));
+        }
+        Ok(selection.result.map(capture::Target::Area))
     }
 }
 
@@ -639,7 +649,10 @@ unsafe extern "system" fn selection_proc(
                     true
                 }
                 WM_LBUTTONUP => {
-                    if let Some(start) = s.start {
+                    if s.window && s.start.is_some() {
+                        s.current = point;
+                        s.clicked = true;
+                    } else if let Some(start) = s.start {
                         s.result = Rect::from_points(
                             (start.0 + s.desktop.x, start.1 + s.desktop.y),
                             (point.0 + s.desktop.x, point.1 + s.desktop.y),
@@ -675,9 +688,15 @@ unsafe extern "system" fn selection_proc(
                     );
                     SetBkColor(dc, COLORREF(0x202020));
                     SetTextColor(dc, COLORREF(0xffffff));
-                    let text = wide("Drag a box to capture. Esc cancels.");
+                    let text = wide(if s.window {
+                        "Click a window to record. Esc cancels."
+                    } else {
+                        "Drag a box to capture. Esc cancels."
+                    });
                     let _ = TextOutW(dc, 20, 20, &text[..text.len() - 1]);
-                    if let Some(start) = s.start {
+                    if let Some(start) = s.start
+                        && !s.window
+                    {
                         let pen = CreatePen(PS_SOLID, 3, COLORREF(0x0020ff));
                         let old_pen = SelectObject(dc, pen.into());
                         let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));

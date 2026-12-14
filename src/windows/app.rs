@@ -1,9 +1,11 @@
 use super::{
-    capture, paths, recording,
+    audio,
+    capture::{self, Target},
+    paths, recording,
     shell::{self, Event, Shell},
 };
 use crate::{
-    config::{ACTION_LABELS, Config},
+    config::{COUNTDOWNS, Config, FRAME_RATES, Input, LIMITS, QUALITIES, Recording},
     geometry::Rect,
     state::{Phase, VideoAction},
 };
@@ -28,45 +30,201 @@ use std::{
 };
 
 slint::slint! {
-    import { Button, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+    import { Button, CheckBox, ComboBox, VerticalBox, Palette } from "std-widgets.slint";
+
+    component Label inherits Text {
+        color: #46586a;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+
+    component Shortcut inherits Rectangle {
+        in property <string> label;
+        in property <string> shortcut;
+        in property <bool> enabled;
+        in property <bool> primary: false;
+        callback clicked();
+        accessible-role: button;
+        accessible-label: root.label + " " + root.shortcut;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if root.enabled { root.clicked(); } }
+        background: !enabled ? #edf0f3 : primary ?
+            (hit.pressed ? #0c456e : hit.has-hover ? #14649c : #125587) :
+            (hit.pressed ? #dae6ed : hit.has-hover ? #eaf3fa : #ffffff);
+        border-radius: 7px;
+        border-width: focus.has-focus ? 2px : 1px;
+        border-color: focus.has-focus ? #e19325 : primary && enabled ? #125587 : #d3dce4;
+        horizontal-stretch: 1;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.label;
+                font-weight: 600;
+                font-size: root.primary ? 16px : 13px;
+                color: !root.enabled ? #748393 : root.primary ? white : #162e42;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.shortcut;
+                color: !root.enabled ? #748393 : root.primary ? #d6ebfc : #53677a;
+                font-size: 12px;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+        focus := FocusScope {
+            enabled: root.enabled;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " {
+                    root.clicked();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        hit := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+
     export component Controls inherits Window {
         title: "quickcap";
-        width: 540px;
-        height: 600px;
-        background: #f3f3f3;
-        in property <string> status: "Ready";
-        in property <string> bindings;
-        in property <bool> busy: false;
+        width: 596px;
+        height: 548px;
+        background: #f4f7fa;
+        in property <string> status;
+        in property <[string]> bindings;
+        in property <bool> busy;
+        in property <bool> recording;
+        in property <bool> can-stop;
+        in property <string> clock;
+        in property <[string]> devices;
+        in-out property <int> input-index;
+        in-out property <int> limit-index;
+        in-out property <int> rate-index;
+        in-out property <int> delay-index;
+        in-out property <int> quality-index;
+        in-out property <bool> system-audio;
+        in-out property <bool> cursor;
         callback action(int);
+        callback changed-settings();
+        callback refresh();
         init => { Palette.color-scheme = ColorScheme.light; }
-        VerticalBox {
-            padding: 16px;
-            spacing: 8px;
-            Text { text: "quickcap"; font-size: 24px; font-weight: 700; color: #151515; }
-            Text { text: "Current hotkeys"; font-weight: 700; color: #151515; }
-            Text { text: root.bindings; font-size: 13px; color: #454545; }
-            Button { text: "Show config.json in File Explorer"; clicked => { root.action(102); } }
-            HorizontalBox {
-                Button { text: "Captures"; clicked => { root.action(101); } }
-                Button { text: "Reload hotkeys"; clicked => { root.action(103); } }
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            HorizontalLayout {
+                height: 34px;
+                spacing: 10px;
+                Rectangle {
+                    width: 30px; height: 30px; y: 2px;
+                    background: #125587; border-radius: 8px;
+                    Rectangle { width: 14px; height: 14px; border-radius: 7px; background: white; }
+                }
+                Text { text: "quickcap"; font-size: 23px; font-weight: 700; color: #162e42; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Open captures"; clicked => { root.action(101); } }
+            }
+            HorizontalLayout {
+                height: 22px;
+                Text { text: "Record screen"; font-size: 16px; font-weight: 600; color: #162e42; vertical-alignment: center; }
+                Label { text: "MP4  ·  H.264" + (root.input-index > 0 || root.system-audio ? "  +  AAC" : "  ·  Silent"); horizontal-alignment: right; }
+            }
+            if !root.busy: HorizontalLayout {
+                height: 66px;
+                spacing: 8px;
+                for item[i] in ["Desktop", "Region", "Window"]: Shortcut {
+                    primary: true; enabled: true;
+                    label: item; shortcut: root.bindings[4+i];
+                    clicked => { root.action(4+i); }
+                }
+            }
+            if root.busy: Rectangle {
+                height: 66px;
+                background: #ffeded;
+                border-radius: 7px;
+                HorizontalLayout {
+                    padding: 14px;
+                    spacing: 14px;
+                    Rectangle { width: 12px; height: 12px; y: 13px; border-radius: 6px; background: #ba2836; }
+                    Text { text: root.clock; color: #92242c; font-size: 20px; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.can-stop: Button {
+                        text: root.recording ? "Stop and save" : "Cancel";
+                        clicked => { root.action(104); }
+                    }
+                }
+            }
+            Rectangle {
+                height: 178px;
+                background: #ffffff; border-width: 1px; border-color: #d8e1e9; border-radius: 8px;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            Label { text: "Size limit"; }
+                            ComboBox { min-width: 0px; model: ["720p", "1080p"]; current-index <=> root.limit-index; enabled: !root.busy; selected => { root.changed-settings(); } }
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            Label { text: "Frame rate"; }
+                            ComboBox { min-width: 0px; model: ["10 fps", "15 fps", "20 fps", "30 fps"]; current-index <=> root.rate-index; enabled: !root.busy; selected => { root.changed-settings(); } }
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            Label { text: "Quality"; }
+                            ComboBox { min-width: 0px; model: ["Compact", "Balanced", "Detail"]; current-index <=> root.quality-index; enabled: !root.busy; selected => { root.changed-settings(); } }
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            Label { text: "Countdown"; }
+                            ComboBox { min-width: 0px; model: ["Off", "3 seconds", "5 seconds", "10 seconds"]; current-index <=> root.delay-index; enabled: !root.busy; selected => { root.changed-settings(); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Label { text: "Audio input"; }
+                        ComboBox {
+                            min-width: 0px;
+                            model: root.devices;
+                            current-index <=> root.input-index;
+                            enabled: !root.busy;
+                            selected => { root.changed-settings(); }
+                        }
+                        Button { text: "Refresh"; enabled: !root.busy; clicked => { root.refresh(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 26px;
+                        CheckBox { text: "System audio"; checked <=> root.system-audio; enabled: !root.busy; toggled => { root.changed-settings(); } }
+                        CheckBox { text: "Show cursor"; checked <=> root.cursor; enabled: !root.busy; toggled => { root.changed-settings(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+            Text { text: "Screenshot"; height: 22px; font-weight: 600; font-size: 16px; color: #162e42; vertical-alignment: center; }
+            HorizontalLayout {
+                height: 54px;
+                spacing: 8px;
+                for item[i] in ["Copy desktop", "Desktop JPEG", "Copy region", "Region JPEG"]: Shortcut {
+                    enabled: !root.busy; label: item; shortcut: root.bindings[i];
+                    clicked => { root.action(i); }
+                }
+            }
+            Label { text: root.status; wrap: word-wrap; overflow: elide; vertical-stretch: 1; min-height: 0px; }
+            HorizontalLayout {
+                height: 32px;
+                spacing: 8px;
+                Button { text: "Show config.json"; clicked => { root.action(102); } enabled: !root.busy; }
+                Button { text: "Reload settings"; clicked => { root.action(103); } enabled: !root.busy; }
+                Rectangle { horizontal-stretch: 1; }
                 Button { text: "Exit"; clicked => { root.action(105); } }
             }
-            Text { text: root.status; wrap: word-wrap; color: #151515; min-height: 50px; }
-            Text { text: "JPEG screenshots · H.264 + MP3 recordings"; color: #454545; }
-            HorizontalBox {
-                Button { text: "Desktop → clipboard"; enabled: !root.busy; clicked => { root.action(0); } }
-                Button { text: "Desktop → JPEG"; enabled: !root.busy; clicked => { root.action(1); } }
-            }
-            HorizontalBox {
-                Button { text: "Region → clipboard"; enabled: !root.busy; clicked => { root.action(2); } }
-                Button { text: "Region → JPEG"; enabled: !root.busy; clicked => { root.action(3); } }
-            }
-            HorizontalBox {
-                Button { text: "Record desktop"; enabled: !root.busy; clicked => { root.action(4); } }
-                Button { text: "Record region"; enabled: !root.busy; clicked => { root.action(5); } }
-            }
-            Button { text: "Stop / cancel recording"; enabled: root.busy; clicked => { root.action(104); } }
-            Text { text: "Close this window to keep quickcap in the tray."; color: #454545; font-size: 12px; }
         }
     }
     export component About inherits Window {
@@ -87,11 +245,21 @@ slint::slint! {
     }
 }
 
+fn index_of<T: PartialEq>(items: &[T], value: &T) -> i32 {
+    items
+        .iter()
+        .position(|v| v == value)
+        .expect("validated setting") as i32
+}
+
 enum Message {
+    SaveSettings,
+    Refresh,
+    Inputs(Result<Vec<(String, String)>>),
     Shell(Event),
-    Selected(u64, usize, Result<Option<Rect>>),
-    Tick(u64, Rect, u8),
-    Start(u64, Rect),
+    Selected(u64, usize, Result<Option<Target>>),
+    Tick(u64, Target, u8),
+    Start(u64, Target),
     RecordingStarted,
     Recorded(Result<recording::Outcome>),
     Screenshot(Result<String>),
@@ -117,6 +285,10 @@ struct App {
     hover_preview: bool,
     hover_last_inside: Instant,
     hover_timer: slint::Timer,
+    clock: slint::Timer,
+    inputs: Vec<(String, String)>,
+    discovering: bool,
+    requested_inputs: bool,
 }
 thread_local! {static APP:RefCell<Option<Rc<RefCell<App>>>>=const{RefCell::new(None)};}
 
@@ -146,8 +318,10 @@ pub fn run() -> Result<()> {
         .with_winit_window_attributes_hook(|attributes| attributes.with_active(false))
         .select()?;
     let ui = Controls::new()?;
+    ui.on_changed_settings(|| dispatch(Message::SaveSettings));
+    ui.on_refresh(|| dispatch(Message::Refresh));
     ui.on_action(|action| {
-        dispatch(Message::Shell(if action < 6 {
+        dispatch(Message::Shell(if action < 7 {
             Event::Hotkey(action as usize)
         } else {
             Event::Menu(action as u32)
@@ -188,8 +362,12 @@ pub fn run() -> Result<()> {
         hover_preview: false,
         hover_last_inside: Instant::now(),
         hover_timer: slint::Timer::default(),
+        clock: slint::Timer::default(),
+        inputs: Vec::new(),
+        discovering: false,
+        requested_inputs: false,
     };
-    app.update_bindings();
+    app.update_settings();
     app.status("Ready — use a hotkey or click the tray icon.");
     log::info!(
         "Ready; config: {}; captures: {}",
@@ -224,6 +402,10 @@ impl App {
             })
     }
     fn show_controls(&mut self, preview: bool) -> Result<()> {
+        if !self.requested_inputs {
+            self.refresh_inputs();
+            self.requested_inputs = true;
+        }
         if preview && self.ui.window().is_visible() {
             return Ok(());
         }
@@ -250,6 +432,7 @@ impl App {
         }
         self.ui.window().with_winit_window(|window| {
             window.set_window_level(WindowLevel::AlwaysOnTop);
+            window.set_content_protected(self.phase == Phase::Recording);
             if !preview {
                 window.focus_window();
             }
@@ -282,7 +465,7 @@ impl App {
             let about = About::new()?;
             about.set_details(
                 format!(
-                    "Version {}\nJPEG screenshots and H.264 + MP3 recordings\n\nGPL-3.0-only\n{}",
+                    "Version {}\nJPEG screenshots and H.264 + AAC recordings\n\nGPL-3.0-only\n{}",
                     env!("CARGO_PKG_VERSION"),
                     env!("CARGO_PKG_REPOSITORY")
                 )
@@ -311,22 +494,102 @@ impl App {
         });
         Ok(())
     }
-    fn update_bindings(&self) {
-        self.ui.set_bindings(
-            self.config
-                .strings()
-                .into_iter()
-                .zip(ACTION_LABELS)
-                .map(|(key, label)| format!("{key}  {label}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-                .into(),
-        );
+    fn update_settings(&self) {
+        let keys = self.config.strings().map(slint::SharedString::from);
+        self.ui.set_bindings(slint::ModelRc::from(keys.as_slice()));
+        let r = &self.config.recording;
+        self.ui.set_rate_index(index_of(&FRAME_RATES, &r.fps));
+        self.ui.set_limit_index(index_of(&LIMITS, &r.max_height));
+        self.ui.set_quality_index(index_of(&QUALITIES, &r.quality));
+        self.ui.set_delay_index(index_of(&COUNTDOWNS, &r.countdown));
+        self.ui.set_cursor(r.cursor);
+        self.ui.set_system_audio(r.system_audio);
+        let mut names = vec!["Off".to_string(), "Default input".to_string()];
+        for (_, name) in &self.inputs {
+            let mut label = name.clone();
+            let mut suffix = 2;
+            while names.contains(&label) {
+                label = format!("{name} ({suffix})");
+                suffix += 1;
+            }
+            names.push(label);
+        }
+        let index = match &r.input {
+            Input::Off => 0,
+            Input::Default => 1,
+            Input::Device(id) => match self.inputs.iter().position(|(key, _)| key == id) {
+                Some(i) => i + 2,
+                None => {
+                    names.push(
+                        if self.discovering {
+                            "Checking selected input…"
+                        } else {
+                            "Selected input unavailable"
+                        }
+                        .to_string(),
+                    );
+                    names.len() - 1
+                }
+            },
+        };
+        let names = names
+            .into_iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>();
+        self.ui.set_devices(slint::ModelRc::from(names.as_slice()));
+        self.ui.set_input_index(index as i32);
+    }
+
+    fn save_settings(&mut self) -> Result<()> {
+        let input = match self.ui.get_input_index() {
+            0 => Input::Off,
+            1 => Input::Default,
+            i if i >= 2 => self
+                .inputs
+                .get((i - 2) as usize)
+                .map(|(id, _)| Input::Device(id.clone()))
+                .unwrap_or_else(|| self.config.recording.input.clone()),
+            _ => anyhow::bail!("Choose an audio input"),
+        };
+        let settings = Recording {
+            fps: FRAME_RATES[self.ui.get_rate_index() as usize],
+            max_height: LIMITS[self.ui.get_limit_index() as usize],
+            quality: QUALITIES[self.ui.get_quality_index() as usize],
+            countdown: COUNTDOWNS[self.ui.get_delay_index() as usize],
+            cursor: self.ui.get_cursor(),
+            system_audio: self.ui.get_system_audio(),
+            input,
+        };
+        self.config.save_recording(&self.config_path, settings)?;
+        self.status("Recording settings saved.");
+        Ok(())
+    }
+
+    fn refresh_inputs(&mut self) {
+        if self.discovering {
+            return;
+        }
+        self.discovering = true;
+        thread::spawn(|| post(Message::Inputs(audio::list_inputs())));
     }
     fn status(&self, text: &str) {
-        self.ui.set_status(text.into());
+        self.ui.set_status(if self.phase == Phase::Countdown {
+            "Any recording hotkey cancels.".into()
+        } else {
+            text.into()
+        });
         self.shell.status(self.phase == Phase::Recording, text);
         self.ui.set_busy(self.phase != Phase::Idle);
+        self.ui.set_recording(self.phase == Phase::Recording);
+        self.ui.set_can_stop(
+            matches!(self.phase, Phase::Countdown | Phase::Recording)
+                || (self.phase == Phase::Selecting && self.selection.is_some()),
+        );
+        if self.phase != Phase::Recording {
+            self.clock.stop();
+            self.ui
+                .set_clock(text.lines().next().unwrap_or_default().into());
+        }
     }
     fn error(&mut self, text: String) {
         log::error!("{text}");
@@ -342,12 +605,37 @@ impl App {
     }
     fn message(&mut self, message: Message) -> Result<()> {
         match message {
+            Message::SaveSettings => {
+                self.pin_controls();
+                if self.phase == Phase::Idle && self.pending_config.is_none() {
+                    if let Err(e) = self.save_settings() {
+                        self.update_settings();
+                        return Err(e);
+                    }
+                } else {
+                    self.update_settings();
+                }
+            }
+            Message::Refresh => self.refresh_inputs(),
+            Message::Inputs(devices) => {
+                self.discovering = false;
+                match devices {
+                    Ok(devices) => self.inputs = devices,
+                    Err(e) => {
+                        log::warn!("Enumerate inputs: {e:#}");
+                        if self.phase == Phase::Idle {
+                            self.status("Could not list inputs. Check audio devices and refresh.");
+                        }
+                    }
+                }
+                self.update_settings();
+            }
             Message::PinControls => self.pin_controls(),
             Message::CheckHover => self.check_hover()?,
             Message::ConfigRevealed(result) => {
                 result?;
                 self.status(
-                    "Config file shown in File Explorer. Edit it, then click Reload hotkeys.",
+                    "Config file shown in File Explorer. Edit it, then click Reload settings.",
                 );
             }
             Message::Shell(Event::Hover(inside)) => {
@@ -370,10 +658,10 @@ impl App {
             Message::Shell(Event::Reloaded) => {
                 if let Some(config) = self.pending_config.take() {
                     self.config = config;
-                    self.update_bindings();
+                    self.update_settings();
                 }
-                self.status("Hotkeys reloaded");
-                log::info!("Hotkeys reloaded");
+                self.status("Settings reloaded");
+                log::info!("Settings reloaded");
             }
             Message::Shell(Event::Menu(menu)) => match menu {
                 shell::SHOW => self.show_controls(false)?,
@@ -383,11 +671,11 @@ impl App {
                     let path = self.config_path.clone();
                     thread::spawn(move || post(Message::ConfigRevealed(shell::reveal(&path))));
                 }
-                shell::RELOAD => {
+                shell::RELOAD if self.phase == Phase::Idle && self.pending_config.is_none() => {
                     let config = Config::load(&self.config_path)?;
                     self.shell.reload(config.bindings()?);
                     self.pending_config = Some(config);
-                    self.status("Hotkey reload requested");
+                    self.status("Reloading settings…");
                 }
                 shell::STOP => self.stop(),
                 shell::QUIT => {
@@ -416,7 +704,7 @@ impl App {
                         if action >= 4 {
                             self.countdown(rect)?;
                         } else {
-                            self.screenshot(rect, action % 2 == 0);
+                            self.screenshot(rect.bounds()?, action % 2 == 0);
                         }
                     }
                     Ok(None) => self.idle("Selection cancelled"),
@@ -437,7 +725,7 @@ impl App {
                     });
                 } else {
                     self.status(&format!(
-                        "Recording starts in {seconds}…\nEither video hotkey cancels."
+                        "Recording starts in {seconds}…\nAny recording hotkey cancels."
                     ));
                     slint::Timer::single_shot(Duration::from_secs(1), move || {
                         dispatch(Message::Tick(generation, rect, seconds - 1))
@@ -451,29 +739,49 @@ impl App {
             }
             Message::RecordingStarted => {
                 if self.phase == Phase::Recording {
-                    self.status("Recording — either video hotkey stops and saves");
+                    self.status("Recording — any recording hotkey stops and saves");
+                    self.ui.set_clock("Recording   00:00".into());
+                    let epoch = Instant::now();
+                    let ui = self.ui.as_weak();
+                    self.clock.start(
+                        slint::TimerMode::Repeated,
+                        Duration::from_secs(1),
+                        move || {
+                            if let Some(ui) = ui.upgrade() {
+                                let secs = epoch.elapsed().as_secs();
+                                ui.set_clock(
+                                    format!("Recording   {:02}:{:02}", secs / 60, secs % 60).into(),
+                                );
+                            }
+                        },
+                    );
                 }
             }
             Message::Recorded(result) => {
+                self.ui
+                    .window()
+                    .with_winit_window(|window| window.set_content_protected(false));
                 if let Some(worker) = self.recording.take() {
                     let _ = worker.join();
                 }
                 self.phase = Phase::Idle;
                 match result {
-                    Ok(o) => self.status(&format!(
-                        "Saved {}{}{}",
-                        o.path.display(),
-                        if o.warnings.is_empty() {
-                            String::new()
-                        } else {
-                            format!("\n{}", o.warnings.join("; "))
-                        },
-                        if o.dropped == 0 {
-                            String::new()
-                        } else {
-                            format!("\n{} frames skipped under load", o.dropped)
+                    Ok(o) => {
+                        let mut text = format!(
+                            "Saved {}",
+                            o.path.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                        if o.dropped > 0 {
+                            text.push_str(&format!(" · {} frames skipped", o.dropped));
                         }
-                    )),
+                        if !o.warnings.is_empty() {
+                            text.push_str(&format!("\n{}", o.warnings.join(" · ")));
+                            if !self.quitting {
+                                self.show_controls(false)?;
+                            }
+                        }
+                        self.status(&text);
+                    }
                     Err(e) => self.show_error(format!(
                         "Recording failed: {e:#}. Any partial MP4 was retained."
                     )),
@@ -494,7 +802,7 @@ impl App {
         Ok(())
     }
     fn action(&mut self, action: usize) -> Result<()> {
-        if action >= 6 {
+        if action >= 7 || self.pending_config.is_some() {
             return Ok(());
         }
         if action >= 4 && self.phase != Phase::Idle {
@@ -509,19 +817,27 @@ impl App {
         if let Some(about) = &self.about {
             about.hide()?;
         }
-        if action == 2 || action == 3 || action == 5 {
+        if matches!(action, 2 | 3 | 5 | 6) {
             self.generation += 1;
             let generation = self.generation;
             self.phase = Phase::Selecting;
-            self.status("Drag to select a region; Esc cancels");
+            self.status(if action == 6 {
+                "Click a window to record. Esc cancels."
+            } else {
+                "Drag to select a region. Esc cancels."
+            });
             self.cancel = Arc::new(AtomicBool::new(false));
             let cancel = self.cancel.clone();
             self.selection = Some(thread::spawn(move || {
                 thread::sleep(Duration::from_millis(150));
-                post(Message::Selected(generation, action, shell::select(cancel)));
+                post(Message::Selected(
+                    generation,
+                    action,
+                    shell::select(cancel, action == 6),
+                ));
             }));
         } else if action == 4 {
-            self.countdown(capture::desktop()?)?;
+            self.countdown(Target::Area(capture::desktop()?))?;
         } else {
             // Let the compositor remove our controls before capturing pixels.
             let region = capture::desktop()?;
@@ -556,23 +872,31 @@ impl App {
             post(Message::Screenshot(result));
         }));
     }
-    fn countdown(&mut self, rect: Rect) -> Result<()> {
+    fn countdown(&mut self, rect: Target) -> Result<()> {
         self.phase = Phase::Countdown;
+        self.status("Starting…");
         self.generation += 1;
         self.cancel = Arc::new(AtomicBool::new(false));
-        self.show_controls(false)?;
+        let seconds = self.config.recording.countdown;
+        if seconds != 0 {
+            self.show_controls(false)?;
+        }
         let generation = self.generation;
         // The first update is queued to avoid reentering App's RefCell borrow.
-        post(Message::Tick(generation, rect, 3));
+        post(Message::Tick(generation, rect, seconds));
         Ok(())
     }
-    fn record(&mut self, rect: Rect) {
+    fn record(&mut self, rect: Target) {
         self.phase = Phase::Recording;
+        self.ui.set_clock("Starting…".into());
         self.status("Preparing software encoder…");
         let folder = self.folder.clone();
         let stop = self.cancel.clone();
+        let options = self.config.recording.clone();
         self.recording = Some(thread::spawn(move || {
-            let result = recording::record(rect, &folder, stop, || post(Message::RecordingStarted));
+            let result = recording::record(rect, options, &folder, stop, || {
+                post(Message::RecordingStarted)
+            });
             if let Err(error) = &result {
                 log::error!("Recording failed: {error:#}. Any partial MP4 was retained.");
             }
