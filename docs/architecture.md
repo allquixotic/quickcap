@@ -59,8 +59,12 @@ one AAC-LC stream if any source is enabled. A stereo or multichannel endpoint
 selects stereo. Mono samples feed both channels when mixed with stereo.
 With both sources off, no endpoint starts and no audio stream is created.
 
-Packet timestamps use the same QPC timebase as video. The mixer resamples each
-channel to 48 kHz, allows 100 ms for packet arrival, clips late packets and
+Packet timestamps use the same QPC timebase as video. If a device reports
+a future timestamp, one older than the buffer, or a timestamp error, the
+worker estimates the start from packet arrival and duration. Adjacent packets
+stay contiguous through small variations in polling time. Larger gaps re-anchor
+the stream. Workers resample each channel to 48 kHz. The mixer allows 100 ms
+for packet arrival, clips late packets and
 saturates to signed 16-bit PCM. Bounded queues limit memory. Positions count
 sample frames regardless of channel count. Each AAC submission contains 1024
 frames per channel, with up to 1023 frames of padding on the last submission.

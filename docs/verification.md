@@ -18,7 +18,16 @@ this release include the following.
   900×500 canvas after the source shrank to 670×420.
 - Independent FFprobe and FFmpeg checks covered progressive H.264 High
   4:2:0, video-only 1920×1080, a selected input mixed with playback into
-  stereo AAC-LC and a complete decode. File sizes vary with content.
+  stereo AAC-LC and a complete decode. An independent two-tone test identified
+  440 Hz in the left channel and 880 Hz in the right after loopback capture,
+  mixing with a selected input and decoding.
+- In a 60-second 1920×1080 test with changing text, a moving bar, still periods
+  and a stereo input, the default settings produced 7,792,493 bytes. The
+  process used 20.6 CPU seconds in 60 seconds on a 14-vCPU VM. The two stream
+  durations differed by less than 1 ms. File size and CPU use vary with content.
+- This VM reported invalid default input timestamps. The arrival-time fallback
+  handled 6,015 packets with no queue drops. WASAPI reported one discontinuity.
+  Regression tests cover a minute of invalid timestamps and genuine gaps.
 
 Device-specific routing, extended clock drift, protected surfaces and all
 possible display layouts remain outside these checks.

@@ -24,6 +24,61 @@ pub struct AudioPacket {
     pub samples: Vec<[f32; 2]>,
 }
 
+/// One WASAPI stream. Both QPC values use 100 ns units. Some virtual
+/// endpoints report a different time origin without flagging an error.
+pub struct AudioClock {
+    epoch: u64,
+    next: Option<u64>,
+    pub corrections: u64,
+}
+
+impl AudioClock {
+    pub fn new(epoch: u64) -> Self {
+        Self {
+            epoch,
+            next: None,
+            corrections: 0,
+        }
+    }
+
+    pub fn packet(
+        &mut self,
+        timestamp: Option<u64>,
+        received: u64,
+        mut samples: Vec<[f32; 2]>,
+    ) -> AudioPacket {
+        let frames = |ticks: u64| (ticks as u128 * SAMPLE_RATE as u128 / 10_000_000) as u64;
+        // A packet cannot come from the future or predate the 100 ms buffer.
+        let valid = timestamp.filter(|time| *time <= received && received - *time <= 1_000_000);
+        let (mut start, tolerance) = if let Some(time) = valid {
+            let trim = frames(self.epoch.saturating_sub(time)) as usize;
+            if trim > 0 {
+                samples.drain(..trim.min(samples.len()));
+            }
+            (
+                frames(time.saturating_sub(self.epoch)),
+                SAMPLE_RATE as u64 / 500,
+            )
+        } else {
+            self.corrections += 1;
+            let end = frames(received.saturating_sub(self.epoch));
+            (
+                end.saturating_sub(samples.len() as u64),
+                SAMPLE_RATE as u64 / 50,
+            )
+        };
+        // Keep adjacent packets contiguous despite polling jitter. Re-anchor
+        // after a gap or sustained clock drift instead of accumulating skew.
+        if let Some(next) = self.next
+            && start.abs_diff(next) <= tolerance
+        {
+            start = next;
+        }
+        self.next = Some(start + samples.len() as u64);
+        AudioPacket { start, samples }
+    }
+}
+
 pub fn stereo_frame(mut channels: impl Iterator<Item = f32>) -> [f32; 2] {
     let left = channels.next().unwrap_or_default();
     let right = channels.next().unwrap_or(left);
@@ -148,6 +203,30 @@ mod tests {
         assert_eq!(pcm16(&[left, right], 2), [255, 127, 0, 0, 0, 0, 1, 128]);
         assert_eq!(pcm16(&[mono; 1024], 1).len(), 2048);
         assert_eq!(pcm16(&[mono; 1024], 2).len(), 4096);
+    }
+    #[test]
+    fn v18_bad_device_time_cannot_starve_mixer() {
+        let epoch = 100_000_000;
+        let mut clock = AudioClock::new(epoch);
+        for i in 0..6000 {
+            let arrival = epoch + (i + 1) * 100_000 + (i % 3) * 20_000;
+            let stamp = [Some(u64::MAX), None, Some(1)][i as usize % 3];
+            let packet = clock.packet(stamp, arrival, vec![[0.4, -0.4]; 480]);
+            assert_eq!(packet.start, i * 480);
+            let mut out = [[0.0; 2]; 480];
+            mix_packet(&mut out, i * 480, &packet);
+            assert_eq!(out, [[0.4, -0.4]; 480]);
+        }
+        assert_eq!(clock.corrections, 6000);
+    }
+    #[test]
+    fn v18_valid_device_time_trims_before_epoch_and_keeps_gaps() {
+        let mut clock = AudioClock::new(1_000_000);
+        let packet = clock.packet(Some(950_000), 1_050_000, vec![[1.0; 2]; 480]);
+        assert_eq!((packet.start, packet.samples.len()), (0, 240));
+        let packet = clock.packet(Some(11_000_000), 11_150_000, vec![[1.0; 2]; 480]);
+        assert_eq!(packet.start, 48_000);
+        assert_eq!(clock.corrections, 0);
     }
     #[test]
     fn silent_devices_and_clipping_are_safe() {

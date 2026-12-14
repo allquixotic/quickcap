@@ -1,6 +1,6 @@
 use super::media::Com;
 use crate::config::{Input, Recording};
-use crate::timeline::{AudioPacket, SAMPLE_RATE, mix_packet, resample, stereo_frame};
+use crate::timeline::{AudioClock, AudioPacket, mix_packet, resample, stereo_frame};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::VecDeque,
@@ -261,6 +261,7 @@ fn capture(
         let Ok(epoch) = startup.epoch.recv() else {
             return Ok(());
         };
+        let mut clock = AudioClock::new(epoch);
         client.Start()?;
         let mut dropped = 0u64;
         let mut discontinuities = 0u64;
@@ -326,20 +327,9 @@ fn capture(
                                 .collect::<Vec<_>>()
                         };
                         let samples = resample(&input, f.nSamplesPerSec);
-                        let qpc = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
-                            clock_100ns()?.saturating_sub(
-                                frames as u64 * 10_000_000 / f.nSamplesPerSec as u64,
-                            )
-                        } else {
-                            qpc
-                        };
-                        // Discard pre-epoch samples instead of wrapping negative time.
-                        let trim = ((epoch.saturating_sub(qpc) as u128 * SAMPLE_RATE as u128)
-                            / 10_000_000) as usize;
-                        Ok(AudioPacket {
-                            start: qpc.saturating_sub(epoch) * SAMPLE_RATE as u64 / 10_000_000,
-                            samples: samples.into_iter().skip(trim).collect(),
-                        })
+                        let timestamp = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0)
+                            .then_some(qpc);
+                        Ok(clock.packet(timestamp, clock_100ns()?, samples))
                     })();
                     let release = service.ReleaseBuffer(frames);
                     let packet = packet?;
@@ -354,6 +344,12 @@ fn capture(
             }
             Ok(())
         })();
+        if clock.corrections > 0 {
+            log::warn!(
+                "{label}: used packet arrival time for {} invalid device timestamps",
+                clock.corrections
+            );
+        }
         if dropped > 0 || discontinuities > 0 {
             log::warn!(
                 "{label}: {dropped} packets dropped under load; {discontinuities} WASAPI discontinuities"
