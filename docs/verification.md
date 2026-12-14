@@ -1,6 +1,6 @@
 # Verification
 
-## Tray activation and recording performance
+## 0.2.1
 
 On Windows 11 build 26100.10251, a mouse release without a subsequent
 selection notification reproduced the preview dismissal in v0.2.0.
@@ -22,6 +22,14 @@ one audio channel on the same 14-vCPU VM. Over three 20-second intervals
 per build, median process CPU time fell from 8.23 to 5.30 seconds. Neither
 build skipped a video poll. These measurements cover a window matching the
 output size. Scaling, machine load and the target application affect results.
+
+For a window matching the output dimensions, PrintWindow now draws directly
+into the recording canvas. This avoids a full-frame StretchBlt on every
+poll, including still frames. Resized windows still use a separate surface.
+All capture modes compare the image two rows at a time because each pair
+shares one NV12 chroma row. Small edits only require converting the affected
+pairs. The capture thread does that work without dispatching two passes to
+a thread pool. The encoder still receives a sample for every successful poll.
 
 The pixel tests compare cached and fresh NV12 output with the original
 32-bit equations for black, white, random, repeated and sparsely edited
