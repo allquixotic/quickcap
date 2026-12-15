@@ -1,9 +1,10 @@
 use super::media::Com;
 use crate::config::{Input, Recording};
-use crate::timeline::{AudioClock, AudioPacket, mix_packet, resample, stereo_frame};
+use crate::timeline::{
+    AUDIO_BUFFER_MS, AudioClock, AudioPacket, DevicePacket, MIX_DELAY_MS, mix_packet, stereo_frame,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::VecDeque,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -93,15 +94,18 @@ struct Startup {
     epoch: Receiver<u64>,
 }
 
+// One packet per millisecond, with room for a full burst behind the mixer.
+const QUEUE_PACKETS: usize = (MIX_DELAY_MS + AUDIO_BUFFER_MS) as usize;
+
 pub struct Audio {
     pub channels: u32,
     starts: Vec<SyncSender<u64>>,
     receivers: Vec<Receiver<AudioPacket>>,
-    pending: Vec<VecDeque<AudioPacket>>,
+    pending: Vec<Option<AudioPacket>>,
     stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
     warnings: Receiver<String>,
-    dropped: u64,
+    late_frames: u64,
 }
 impl Audio {
     pub fn prepare(options: &Recording) -> Self {
@@ -121,7 +125,7 @@ impl Audio {
             Input::Device(id) => endpoints.push((eCapture, "Microphone", Some(id.clone()))),
         }
         for (flow, label, id) in endpoints {
-            let (tx, rx) = mpsc::sync_channel(32);
+            let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
             receivers.push(rx);
             let stop = stop.clone();
             let (start, epoch) = mpsc::sync_channel(1);
@@ -146,12 +150,12 @@ impl Audio {
         Self {
             channels,
             starts,
-            pending: (0..receivers.len()).map(|_| VecDeque::new()).collect(),
+            pending: (0..receivers.len()).map(|_| None).collect(),
             receivers,
             stop,
             workers,
             warnings,
-            dropped: 0,
+            late_frames: 0,
         }
     }
     pub fn start(&mut self, epoch: u64) {
@@ -162,18 +166,23 @@ impl Audio {
     pub fn mix(&mut self, start: u64, len: usize) -> Vec<[f32; 2]> {
         let mut output = vec![[0.0; 2]; len];
         for (rx, pending) in self.receivers.iter().zip(&mut self.pending) {
-            while let Ok(packet) = rx.try_recv() {
-                // Limit queued future audio independently of device/clock behavior.
-                if pending.len() < 64 {
-                    pending.push_back(packet);
+            // Packets are monotonic. Leave future data in the bounded channel.
+            loop {
+                let packet = if let Some(packet) = pending.take() {
+                    packet
                 } else {
-                    self.dropped += 1;
+                    let Ok(packet) = rx.try_recv() else { break };
+                    self.late_frames += start
+                        .saturating_sub(packet.start)
+                        .min(packet.samples.len() as u64);
+                    packet
+                };
+                mix_packet(&mut output, start, &packet);
+                if packet.start + packet.samples.len() as u64 > start + len as u64 {
+                    *pending = Some(packet);
+                    break;
                 }
             }
-            for p in pending.iter() {
-                mix_packet(&mut output, start, p);
-            }
-            pending.retain(|p| p.start + p.samples.len() as u64 > start + len as u64);
         }
         output
     }
@@ -186,15 +195,14 @@ impl Audio {
         for w in self.workers.drain(..) {
             let _ = w.join();
         }
-        if self.dropped > 0 {
-            log::warn!("Audio mixer dropped {} packets under load", self.dropped);
-            self.dropped = 0;
-        }
     }
 }
 impl Drop for Audio {
     fn drop(&mut self) {
         self.stop();
+        if self.late_frames > 0 {
+            log::warn!("Audio mixer clipped {} late frames", self.late_frames);
+        }
     }
 }
 
@@ -241,8 +249,14 @@ fn capture(
         } else {
             0
         };
-        let initialized =
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, format, None);
+        let initialized = client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            flags,
+            (AUDIO_BUFFER_MS * 10_000) as i64,
+            0,
+            format,
+            None,
+        );
         CoTaskMemFree(Some(format.cast()));
         initialized.context("Initialize WASAPI capture")?;
         ensure!(
@@ -254,6 +268,8 @@ fn capture(
             (float && bits == 32) || (!float && [16, 24, 32].contains(&bits)),
             "Unsupported audio sample format"
         );
+        let buffer_frames = client.GetBufferSize()?;
+        ensure!(buffer_frames > 0, "Empty WASAPI buffer");
         let service: IAudioCaptureClient = client.GetService()?;
         let channels = u32::from(f.nChannels).min(2);
         let _ = startup.channels.send(channels);
@@ -261,20 +277,36 @@ fn capture(
         let Ok(epoch) = startup.epoch.recv() else {
             return Ok(());
         };
-        let mut clock = AudioClock::new(epoch);
+        let rate = f.nSamplesPerSec;
+        let mut clock = AudioClock::new(epoch, rate, buffer_frames);
+        let mut batch = Vec::new();
         client.Start()?;
         let mut dropped = 0u64;
         let mut discontinuities = 0u64;
         let result = (|| -> Result<()> {
-            while !stop.load(Ordering::Acquire) {
-                while service.GetNextPacketSize()? > 0 {
-                    let (mut data, mut frames, mut flags, mut qpc) =
-                        (std::ptr::null_mut(), 0, 0, 0);
-                    service.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
-                    if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
+            loop {
+                // Drain once more on stop, without waiting for new audio.
+                let stopping = stop.load(Ordering::Acquire);
+                let mut total = 0u64;
+                while total < u64::from(buffer_frames) && service.GetNextPacketSize()? > 0 {
+                    let (mut data, mut frames, mut flags, mut position, mut qpc) =
+                        (std::ptr::null_mut(), 0, 0, 0, 0);
+                    service.GetBuffer(
+                        &mut data,
+                        &mut frames,
+                        &mut flags,
+                        Some(&mut position),
+                        Some(&mut qpc),
+                    )?;
+                    if frames == 0 {
+                        break;
+                    }
+                    let discontinuity =
+                        flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                    if discontinuity {
                         discontinuities += 1;
                     }
-                    let packet = (|| -> Result<AudioPacket> {
+                    let packet = (|| -> Result<DevicePacket> {
                         let bytes_per_frame = f.nBlockAlign as usize;
                         let bytes_per_sample = (f.wBitsPerSample / 8) as usize;
                         ensure!(
@@ -326,28 +358,41 @@ fn capture(
                                 })
                                 .collect::<Vec<_>>()
                         };
-                        let samples = resample(&input, f.nSamplesPerSec);
                         let timestamp = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0)
                             .then_some(qpc);
-                        Ok(clock.packet(timestamp, clock_100ns()?, samples))
+                        Ok(DevicePacket {
+                            position,
+                            timestamp,
+                            discontinuity,
+                            samples: input,
+                        })
                     })();
                     let release = service.ReleaseBuffer(frames);
                     let packet = packet?;
                     release?;
-                    match tx.try_send(packet) {
-                        Ok(()) => {}
-                        Err(mpsc::TrySendError::Full(_)) => dropped += 1,
-                        Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
-                    }
+                    total += u64::from(frames);
+                    batch.push(packet);
+                }
+                if !batch.is_empty() {
+                    clock.drain(&mut batch, clock_100ns()?, |packet| {
+                        if tx.try_send(packet).is_err() {
+                            dropped += 1;
+                        }
+                    });
+                }
+                if stopping {
+                    break;
                 }
                 thread::sleep(Duration::from_millis(5));
             }
             Ok(())
         })();
-        if clock.corrections > 0 {
-            log::warn!(
-                "{label}: used packet arrival time for {} invalid device timestamps",
-                clock.corrections
+        if clock.corrections > 0 || clock.gaps > 0 || clock.excess > 0 {
+            log::info!(
+                "{label}: {} invalid device timestamps, {} gaps, {} excess frames trimmed, {buffer_frames} frames in WASAPI buffer at {rate} Hz",
+                clock.corrections,
+                clock.gaps,
+                clock.excess
             );
         }
         if dropped > 0 || discontinuities > 0 {
@@ -359,5 +404,41 @@ fn capture(
             log::warn!("{label}: WASAPI stop failed: {error}");
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::AAC_SAMPLES;
+
+    #[test]
+    fn v23_mixer_keeps_a_full_burst_across_aac_boundaries_and_stop() {
+        let mut audio = Audio::prepare(&Recording {
+            input: Input::Off,
+            ..Recording::default()
+        });
+        let duration = MIX_DELAY_MS + AUDIO_BUFFER_MS;
+        for level in [0.25, 0.5] {
+            let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
+            audio.receivers.push(rx);
+            audio.pending.push(None);
+            for i in 0..duration {
+                tx.try_send(AudioPacket {
+                    start: i * 48,
+                    samples: vec![[level; 2]; 48],
+                })
+                .unwrap();
+            }
+        }
+        audio.stop();
+        let end = duration * 48;
+        for start in (0..end).step_by(AAC_SAMPLES as usize) {
+            let block = audio.mix(start, AAC_SAMPLES as usize);
+            let count = ((end - start) as usize).min(block.len());
+            assert!(block[..count].iter().all(|s| *s == [0.75; 2]));
+            assert!(block[count..].iter().all(|s| *s == [0.0; 2]));
+        }
+        assert_eq!(audio.late_frames, 0);
     }
 }

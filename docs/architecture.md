@@ -62,14 +62,28 @@ one AAC-LC stream if any source is enabled. A stereo or multichannel endpoint
 selects stereo. Mono samples feed both channels when mixed with stereo.
 With both sources off, no endpoint starts and no audio stream is created.
 
-Packet timestamps use the same QPC timebase as video. If a device reports
-a future timestamp, one older than the buffer, or a timestamp error, the
-worker estimates the start from packet arrival and duration. Adjacent packets
-stay contiguous through small variations in polling time. Larger gaps re-anchor
-the stream. Workers resample each channel to 48 kHz. The mixer allows 100 ms
-for packet arrival, clips late packets and saturates to signed 16-bit PCM.
-Bounded queues limit memory. Positions count
-sample frames regardless of channel count. Each AAC submission contains 1024
+Each worker requests a 500 ms WASAPI buffer and checks its actual size.
+It drains available packets in capture order, copying each before releasing
+the device buffer. Future QPC timestamps, timestamps older than the buffer
+and flagged timing errors fall back to the arrival time of the batch minus
+the remaining audio duration. This gives each packet its own time estimate
+even when Remote Audio delivers many packets together.
+
+Each source keeps a continuous output cursor. The worker compares the native
+device position with the expected next frame and preserves a forward jump
+when the common clock confirms it. Discontinuities and long interruptions can
+also advance the cursor. Startup audio before the recording epoch and excess
+overlapping data are trimmed. The 48 kHz resampler carries fractional frame
+positions across packets. If the timing error stays above 20 ms in one
+direction for a second, it adjusts the rate by about 0.25% until the error
+returns within tolerance.
+
+The mixer waits 600 ms before committing audio, leaving room for a full
+buffer and scheduling delays. This does not shift the MP4 timestamps.
+Each source has a bounded channel and a single pending packet. On stop, the
+worker drains available data and the mixer writes through the video end time.
+Late frames are clipped and the mix saturates to signed 16-bit PCM.
+Positions count sample frames regardless of channel count. Each AAC submission contains 1024
 frames per channel, with up to 1023 frames of padding on the last submission.
 Missing devices contribute silence. The sink writer finalizes before rename.
 A crash can leave an incomplete `.partial.mp4`.

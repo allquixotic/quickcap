@@ -45,6 +45,7 @@ V19: Keep one video sample per successful poll, including unchanged frames. Reus
 V20: ZIP contains only the signed quickcap.exe at its root. Extract and verify SHA-256 before publication.
 V21: Tray left release or keyboard activation opens or restores normal controls. Focus loss and preview timeout cannot hide them.
 V22: Keep performance and EXE size changes only after like-for-like measurement. Preserve NV12 bytes and timing.
+V23: Preserve continuous audio across Remote Audio bursts with invalid or repeated timestamps. Validate device position jumps against elapsed time and correct sustained drift without overlapping packets.
 
 ## §T TASKS
 id|status|task|cites
@@ -63,6 +64,7 @@ T11|x|Preserve video frame cadence over still periods|V6,V16,V19
 T12|x|Package and verify the signed executable as a ZIP alongside the standalone download|V14,V20,I.release
 T13|x|Promote hover preview to normal controls on click, restore minimized window|V11,V21,I.tray
 T14|x|Measure and reduce recording CPU cost and Windows release size|V1,V6,V8,V16,V19,V22,I.test
+T15|x|Buffer WASAPI bursts, track device positions and preserve audio continuity over Remote Desktop|V5,V10,V13,V17,V18,V23
 
 ## §B BUGS
 id|date|cause|fix
@@ -78,3 +80,4 @@ B8|2026-12-14|H.264 frame reordering delayed first displayed sample by initial s
 B9|2026-12-14|Out-of-range microphone timestamps filled the future packet queue and starved the mixer|V18, validate against buffer and recover from arrival time
 B10|2026-12-14|Variable sample durations led to dropped frames during playback|V19, keep steady cadence and verify sample times
 B11|2026-12-14|Tray ignored mouse release without shell selection, kept activated controls topmost|V21, handle release and test focus loss and restore
+B12|2026-12-15|Per-packet arrival estimates placed redirected microphone packets on top of each other|V23, drain bursts in order and keep a continuous sample cursor

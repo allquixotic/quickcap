@@ -119,6 +119,12 @@ stereo, with mono audio centered in the mix. Sources with more than two channels
 are folded into stereo. Unavailable sources contribute silence and produce a
 warning. Reconnect or change devices and start a new recording to switch.
 
+Remote Desktop can show your redirected microphone as **Remote Audio**.
+Quickcap automatically buffers bursts from that device. A high count of
+invalid device timestamps in the log can occur even with clear audio.
+If a recording sounds choppy, play the saved MP4 outside the remote session
+and check the log for gaps, late frames and dropped packets.
+
 ## Configuration
 
 On first launch quickcap creates

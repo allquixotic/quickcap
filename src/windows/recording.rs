@@ -117,7 +117,9 @@ pub fn record(
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             if let Some(audio) = &mut audio {
-                let available = epoch.elapsed().saturating_sub(Duration::from_millis(100));
+                let available = epoch
+                    .elapsed()
+                    .saturating_sub(Duration::from_millis(MIX_DELAY_MS));
                 write_audio(
                     &writer,
                     audio,

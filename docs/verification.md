@@ -1,5 +1,33 @@
 # Verification
 
+## 0.3.0
+
+Tested the released 0.2.1 executable and a local x64 release build of 0.3.0
+on Windows 11 build 26100.10251 over RDP. FreeRDP redirected a continuous
+500 Hz tone delivered in 70 ms bursts to the Remote Audio microphone
+(44.1 kHz stereo). Both tray recordings used a 1280×720 desktop at 15 fps,
+lasted 16.8 seconds and decoded fully with FFmpeg.
+
+For each file, the test decoded the AAC track to mono signed 16-bit PCM at
+48 kHz and measured 1,600 consecutive 10 ms windows from 0.5 to 16.5 seconds.
+A window counted as quiet if its RMS was below 300. This excludes startup
+and shutdown from the comparison.
+
+| Version | Quiet windows | Invalid device timestamps | Queue drops | WASAPI discontinuities |
+| --- | ---: | ---: | ---: | ---: |
+| 0.2.1 | 652 | 1,734 | 0 | 11 |
+| 0.3.0 | 0 | 1,725 | 0 | 33 |
+
+The 0.3.0 signal measured 500 positive zero crossings per second and
+window RMS ranged from 4,932 to 4,959. WASAPI supplied a 22,050-frame
+buffer. Quickcap reported no gaps, late frames or excess frames trimmed.
+This test exercises a redirected microphone on a local Windows VM. The
+Azure Virtual Desktop service and Windows App client were outside this test.
+
+Regression tests cover bursts up to 500 ms, repeated and invalid timestamps,
+counter resets, genuine gaps, excess startup data, fractional resampling,
+clock drift and mixing through the final AAC block.
+
 ## 0.2.1
 
 On Windows 11 build 26100.10251, a mouse release without a subsequent
